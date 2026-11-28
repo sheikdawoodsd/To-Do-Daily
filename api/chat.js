@@ -17,6 +17,7 @@ const RATE_WINDOW_MS = 60 * 1000;
 const hits = new Map();
 
 const LIST_NAMES = ["daily", "weekdays", "weekend"];
+const GATEWAY_MODEL = process.env.AI_GATEWAY_MODEL || "anthropic/claude-haiku-5.5";
 const DAY_IDS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 function send(res, status, body) {
@@ -81,6 +82,15 @@ Action shapes:
 {"type":"complete_task","text":string (words from the task),"number":number (optional position in the daily list)}
 Use at most 5 actions.
 
+Where tasks can go: "daily" (Daily Progress), "today" = Today's plan (the Daily Task box, clears at 4 AM; use add_today_task), "weekdays", "weekend".
+Examples (the user may say these in any wording, in English, Tamil or Tanglish):
+- "add drink water" -> no place given: set "askList":"drink water" and ask where (Daily Progress, Today's plan, Weekdays or Weekend), no action.
+- "add drink water to daily progress at first position" -> add_task daily position 1.
+- "put gym in my plan for today" -> add_today_task.
+- "add run on monday and friday" -> add_task weekdays days ["mon","fri"].
+- "move gym to 2nd position" -> move_task. "tick the water task" -> complete_task.
+- Several tasks in one message -> several actions (max 5).
+
 CURRENT APP DATA
 ${data}`;
 }
@@ -95,6 +105,8 @@ function cleanActions(raw) {
         if (a.type === "add_task" && text && LIST_NAMES.includes(a.list)) {
             const days = Array.isArray(a.days) ? a.days.filter(d => DAY_IDS.includes(d)) : [];
             out.push({ type: "add_task", text, list: a.list, days, position });
+        } else if (a.type === "add_task" && text && a.list === "today") {
+            out.push({ type: "add_today_task", text, position });
         } else if (a.type === "add_today_task" && text) {
             out.push({ type: "add_today_task", text, position });
         } else if (a.type === "move_task" && text) {
@@ -149,6 +161,20 @@ async function callGemini(system, messages) {
     return (data.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("");
 }
 
+// Vercel AI Gateway: works with AI_GATEWAY_API_KEY, or with the project's own Vercel OIDC token when it is available.
+async function callGateway(system, messages, token) {
+    const response = await fetch("https://ai-gateway.vercel.sh/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ model: GATEWAY_MODEL, max_tokens: 700, temperature: 0.6, messages: [{ role: "system", content: system }, ...messages] }),
+        signal: AbortSignal.timeout(20000)
+    });
+    if ([401, 402, 403].includes(response.status)) { const err = new Error("gateway_denied"); err.denied = true; throw err; }
+    if (!response.ok) throw new Error(`gateway ${response.status}`);
+    const data = await response.json();
+    return data.choices?.[0]?.message?.content || "";
+}
+
 module.exports = async function handler(req, res) {
     if (req.method !== "POST") { res.setHeader("Allow", "POST"); return send(res, 405, { error: "method_not_allowed" }); }
 
@@ -163,7 +189,8 @@ module.exports = async function handler(req, res) {
     const ip = String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
     if (rateLimited(ip)) return send(res, 429, { error: "rate_limited" });
 
-    if (!process.env.ANTHROPIC_API_KEY && !process.env.GEMINI_API_KEY) return send(res, 503, { error: "not_configured" });
+    const gatewayToken = process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN || String(req.headers["x-vercel-oidc-token"] || "");
+    if (!process.env.ANTHROPIC_API_KEY && !process.env.GEMINI_API_KEY && !gatewayToken) return send(res, 503, { error: "not_configured" });
 
     const body = await readBody(req);
     const messages = cleanMessages(body?.messages);
@@ -173,11 +200,14 @@ module.exports = async function handler(req, res) {
 
     try {
         const system = buildSystemPrompt(context);
-        const text = process.env.ANTHROPIC_API_KEY ? await callAnthropic(system, messages) : await callGemini(system, messages);
+        const text = process.env.ANTHROPIC_API_KEY ? await callAnthropic(system, messages)
+            : process.env.GEMINI_API_KEY ? await callGemini(system, messages)
+            : await callGateway(system, messages, gatewayToken);
         const result = parseModelOutput(text);
         if (!result) return send(res, 502, { error: "empty_reply" });
         return send(res, 200, result);
-    } catch {
+    } catch (error) {
+        if (error && error.denied) return send(res, 503, { error: "not_configured" });
         return send(res, 502, { error: "upstream_error" });
     }
 };
