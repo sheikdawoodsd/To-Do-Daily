@@ -1350,7 +1350,7 @@ body, .auth-page, .verify-page, .profile-page, .setup-page, .dashboard-page, .ac
 .daily-task-form label { display: block; margin-bottom: 10px; font-weight: 800; color: var(--white); }
 .daily-task-row { display: flex; gap: 10px; }
 .daily-task-row input { flex: 1; min-width: 0; padding: 13px 15px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--white); font: inherit; font-size: 16px; }
-.daily-task-row input::placeholder { color: #8b5cf6; opacity: 1; }
+.daily-task-row input::placeholder { color: var(--white); opacity: 1; }
 .daily-task-row input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .task-oneday-badge { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) { .daily-task-body, .daily-task-caret, .daily-task-toggle { transition: none; } }
@@ -1403,3 +1403,25 @@ body, .auth-page, .verify-page, .profile-page, .setup-page, .dashboard-page, .ac
 .task-check { position: relative; width: 26px; height: 26px; min-width: 26px; min-height: 0; font-size: 13px; }
 .task-check::after { content: ""; position: absolute; inset: -9px; }
 @media (min-width: 900px) { .task-check { width: 24px; height: 24px; min-width: 24px; font-size: 12px; } .task-check::after { inset: -4px; } }
+
+/* Set time icon: theme colour, smaller */
+.task-time-toggle { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.task-time-toggle .alarm-svg { width: 15px; height: 15px; margin-right: 0; color: var(--accent); }
+.task-time-toggle .alarm-svg * { stroke: var(--accent); }
+.add-task-form input::placeholder { opacity: 1; }
+.task-time-toggle, .add-task-btn { flex: none; }
+
+/* Add-task row: fits phone and laptop */
+@media (max-width: 640px) {
+    .add-task-form { flex-wrap: wrap; padding: 8px 10px; gap: 8px; }
+    .add-task-form .add-input-icon { display: none; }
+    .add-task-form input { flex: 1 1 100%; width: 100%; height: 40px; }
+    .add-task-form .task-time-toggle, .add-task-form .add-task-btn { flex: 1 1 calc(50% - 4px); justify-content: center; min-height: 40px; font-size: 12px; padding: 8px 10px; }
+}
+
+/* Notification banner */
+.notify-banner { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); color: var(--white); font-size: 13px; }
+.notify-banner .notify-text { flex: 1; min-width: 0; line-height: 1.35; }
+.notify-banner .notify-allow { flex: none; min-height: 36px; padding: 6px 14px; font-size: 12px; }
+.notify-banner .notify-later { flex: none; border: 0; background: transparent; color: var(--muted); font-size: 16px; cursor: pointer; padding: 4px 6px; }
+@media (max-width: 520px) { .notify-banner { flex-wrap: wrap; } .notify-banner .notify-text { flex: 1 1 100%; } .notify-banner .notify-allow { flex: 1; } }

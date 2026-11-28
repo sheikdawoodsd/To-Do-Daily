@@ -726,7 +726,7 @@ function initializeDashboard(initialAccount) {
     function checkReminders() {
         const now=Date.now();let changed=false;
         for(const reminder of reminders){if(reminder.notified||reminder.missedNotified)continue;const when=Number(reminder.timestamp);if(when>now)continue;
-            if(when>=reminderPageOpenedAt){reminder.notified=true;changed=true;notifyBrowser(`Reminder: ${reminder.title}`,"It's time for your reminder.");$("alertModalTitle").textContent=`Reminder: ${reminder.title}`;$("alertModalDescription").textContent="It's time for your reminder.";$("alertModalActions").replaceChildren();const close=document.createElement("button");close.type="button";close.className="btn btn-primary modal-action";close.textContent="Got it";close.addEventListener("click",()=>{$("alertModal").hidden=true;});$("alertModalActions").appendChild(close);$("alertModal").hidden=false;alertBeep();requestAnimationFrame(()=>close.focus());}
+            if(when>=reminderPageOpenedAt){reminder.notified=true;changed=true;notifyBrowser(`Reminder: ${reminder.title}`,"It's time for your reminder.",`reminder-${reminder.id}`);$("alertModalTitle").textContent=`Reminder: ${reminder.title}`;$("alertModalDescription").textContent="It's time for your reminder.";$("alertModalActions").replaceChildren();const close=document.createElement("button");close.type="button";close.className="btn btn-primary modal-action";close.textContent="Got it";close.addEventListener("click",()=>{$("alertModal").hidden=true;});$("alertModalActions").appendChild(close);$("alertModal").hidden=false;alertBeep();requestAnimationFrame(()=>close.focus());}
             else {reminder.missedNotified=true;reminder.notified=true;changed=true;showToast(`Missed reminder: ${reminder.title}`,"!",5000);}
         }
         if(changed){saveReminders();if(!$("reminderCalendarModal").hidden)renderReminderLists();}
@@ -1109,6 +1109,7 @@ function initializeDashboard(initialAccount) {
         const timer = setTimeout(() => controller.abort(), 25000);
         try {
             const response = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages, context: chatContext(active) }), signal: controller.signal });
+            if (response.status === 503) return { notConfigured: true };
             if (!response.ok) return null;
             const data = await response.json();
             if (!data || typeof data.reply !== "string" || !data.reply.trim()) return null;
@@ -1164,6 +1165,20 @@ function initializeDashboard(initialAccount) {
         });
         return notes;
     }
+    // Built-in answers used when the AI service is not connected, so the bot never goes silent.
+    function localBrain(text) {
+        const t = text.toLowerCase().replace(/[^a-z0-9\s']/g, " ").replace(/\s+/g, " ").trim();
+        const has = re => re.test(t);
+        if (has(/\b(your name|who are you|what are you|ur name)\b/)) return "I'm your To Do Daily chat bot. You can ask me any question! 😊";
+        if (has(/^(hi|hii+|hello|hey|hai|good (morning|afternoon|evening))\b/)) return `Hi ${username}! 👋 So happy to see you. How can I help you today? What's your plan?`;
+        if (has(/\bhow are you\b/)) return "I'm doing great, thanks for asking! 😊 How are you feeling today?";
+        if (has(/\b(thanks|thank you|thx)\b/)) return "You're most welcome! 😊 I'm always here if you need me.";
+        if (has(/\b(bye|goodbye|see you|good night)\b/)) return `Bye ${username}! Have a lovely time, and don't forget your tasks. 👋`;
+        if (has(/\bwhat('s| is)? (the )?time\b/)) return `It's ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} right now.`;
+        if (has(/\b(date|day) (is it|today)|today's date|what day\b/)) return `Today is ${new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" })}.`;
+        if (has(/\b(what can you do|help)\b/)) return "I can chat with you, cheer you on, and check why a task was missed. Once my AI connection is switched on, I can also answer any question and add tasks for you.";
+        return "I'm still getting my full AI connection ready, so I can't answer that one yet. 🙏 Once the app owner switches it on, you can ask me anything. For now, I can chat, tell you the time and date, and check in on your tasks.";
+    }
     async function handleUserReply(text) {
         if (chatBusy) return;
         addChatMessage("user", text);
@@ -1176,7 +1191,15 @@ function initializeDashboard(initialAccount) {
                 recordReason(active, text);
                 addChatMessage("bot", `Thanks for the reason, ${username}. Please don't skip a task like “${active.text}” again, because your daily progress can break. Thank you for your reply.`);
                 askNextMissed();
-            } else addChatMessage("bot", "Sorry, I can't reach my brain right now. Please try again in a moment.");
+            } else addChatMessage("bot", localBrain(text));
+            return;
+        }
+        if (result.notConfigured) {
+            if (active) {
+                recordReason(active, text);
+                addChatMessage("bot", `Thanks for sharing that, ${username}. Please try not to skip “${active.text}”, because your daily progress can break. Thank you for your reply.`);
+                askNextMissed();
+            } else addChatMessage("bot", localBrain(text));
             return;
         }
         const notes = applyChatActions(result.actions);
@@ -1273,8 +1296,13 @@ function initializeDashboard(initialAccount) {
         const tomorrow=scheduled.getTime()<=now.getTime(); if(tomorrow)scheduled.setDate(scheduled.getDate()+1);
         return {scheduledAt:scheduled.getTime(), tomorrow, label:timeLabel(scheduled)};
     }
-    function notifyBrowser(title, body) {
-        if ("Notification" in window && Notification.permission === "granted") { try { new Notification(title,{body}); } catch {} }
+    function notifyBrowser(title, body, tag) {
+        if (!("Notification" in window) || Notification.permission !== "granted") return;
+        const options = { body, icon: "icons/icon-192.png", badge: "icons/icon-192.png", tag: tag || "todo-daily", renotify: true, data: { url: "todo.html" } };
+        const fallback = () => { try { new Notification(title, options); } catch {} };
+        if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+            navigator.serviceWorker.getRegistration().then(reg => { if (reg && reg.showNotification) reg.showNotification(title, options).catch(fallback); else fallback(); }).catch(fallback);
+        } else fallback();
     }
     function alertBeep() {
         try { const Ctx=window.AudioContext||window.webkitAudioContext; if(!Ctx)return; const ctx=new Ctx(); const osc=ctx.createOscillator(); const gain=ctx.createGain(); osc.type="sine"; osc.frequency.value=880; gain.gain.value=.08; osc.connect(gain); gain.connect(ctx.destination); osc.start(); osc.stop(ctx.currentTime+.24); osc.onended=()=>ctx.close(); } catch {}
@@ -1291,7 +1319,7 @@ function initializeDashboard(initialAccount) {
             const due=Number(task.snoozeUntil)||Number(task.scheduledAt);
             if(due>now || task.timeNotified && !task.snoozeUntil) return;
             task.timeNotified=true; delete task.snoozeUntil; saveTasks();
-            notifyBrowser("TO DO Daily",`Time to start: ${task.text}, ${username}!`);
+            notifyBrowser("TO DO Daily",`Time to start: ${task.text}, ${username}!`,`task-${task.id}`);
             showTimedAlert(`Time to start: ${task.text}, ${username}!`,"Your scheduled task is ready.",[
                 {label:"Done",primary:true,action:()=>{const found=tasks.find(t=>t.id===task.id);if(found&&!found.completed)toggleTask(found.id);}},
                 {label:"Snooze 5 min",action:()=>{const found=tasks.find(t=>t.id===task.id);if(found&&!found.completed){found.snoozeUntil=Date.now()+5*60*1000;saveTasks();showToast("Task snoozed for 5 minutes.","!");}}},
@@ -1326,10 +1354,10 @@ function initializeDashboard(initialAccount) {
             const target=Number(a.hour)*60+Number(a.minute);
             if(!shouldRing&&a.lastFiredDate!==today&&task.alarmStoppedDate!==today&&minuteOfDay===target){a.lastFiredDate=today;shouldRing=true;}
             if(!shouldRing&&minuteOfDay>target&&a.missedDate!==today&&a.lastFiredDate!==today&&a.createdAt&&a.createdAt<new Date(now.getFullYear(),now.getMonth(),now.getDate(),Number(a.hour),Number(a.minute)).getTime()){a.missedDate=today;shouldRing=true;missed=true;}
-            if(shouldRing){activateListForAlarm(key);const liveTask=tasks.find(t=>t.id===task.id);if(!liveTask)continue;saveTasks();showAlarmModal(liveTask,missed);return;}
+            if(shouldRing){activateListForAlarm(key);const liveTask=tasks.find(t=>t.id===task.id);if(!liveTask)continue;saveTasks();notifyBrowser('TO DO Daily',`Alarm: ${liveTask.text}`,`alarm-${liveTask.id}`);showAlarmModal(liveTask,missed);return;}
         }}
     }
-    function requestAlarmNotifications(){if(!('Notification'in window)||Notification.permission!=='default')return;const key=`todoDaily_alarmNotifPrompt_${email}`;if(localStorage.getItem(key))return;localStorage.setItem(key,'asked');openModal({title:'Allow alarm notifications?',description:'TO DO Daily can show a browser notification when a task alarm rings. You can still use alarms without notifications.',returnToPanel:false,buttons:[{label:'Allow notifications',primary:true,action:()=>{closeModal();Notification.requestPermission().catch(()=>{});}},{label:'Not now',action:()=>closeModal()}]});}
+    function requestAlarmNotifications(){return;if(!('Notification'in window)||Notification.permission!=='default')return;const key=`todoDaily_alarmNotifPrompt_${email}`;if(localStorage.getItem(key))return;localStorage.setItem(key,'asked');openModal({title:'Allow alarm notifications?',description:'TO DO Daily can show a browser notification when a task alarm rings. You can still use alarms without notifications.',returnToPanel:false,buttons:[{label:'Allow notifications',primary:true,action:()=>{closeModal();Notification.requestPermission().catch(()=>{});}},{label:'Not now',action:()=>closeModal()}]});}
     $('taskAlarmModal')||(()=>{const el=document.createElement('div');el.id='taskAlarmModal';el.className='modal-overlay alarm-ringing-overlay';el.hidden=true;el.innerHTML=`<section class="confirm-modal alarm-ringing-modal" role="dialog" aria-modal="true" aria-labelledby="taskAlarmTitle" tabindex="-1"><div class="alarm-ring-icon">${ALARM_SVG}</div><h2 id="taskAlarmTitle">Time for your task!</h2><p id="taskAlarmDescription">Your task alarm is ringing.</p><div class="modal-actions"><button id="taskAlarmStop" type="button" class="btn btn-outline">Stop</button><button id="taskAlarmSnooze" type="button" class="btn btn-outline">Snooze 5 min</button><button id="taskAlarmDone" type="button" class="btn btn-primary">Mark as done</button></div></section>`;document.body.appendChild(el);$('taskAlarmStop').addEventListener('click',()=>closeAlarmModal('stop'));$('taskAlarmSnooze').addEventListener('click',()=>closeAlarmModal('snooze'));$('taskAlarmDone').addEventListener('click',()=>closeAlarmModal('done'));})();
 
     document.querySelectorAll("[data-filter]").forEach(button => button.addEventListener("click", () => {
@@ -1435,6 +1463,49 @@ function initializeDashboard(initialAccount) {
     if (resetHappened) showToast(`New day, ${username}! Your tasks are fresh again. Let's go! 💪`, "💪", 4500);
     setInterval(() => { todayId = ['sun','mon','tue','wed','thu','fri','sat'][appNow().getDay()]; renderTaskViewSelectors(); const rolled = rolloverDaily(); if (rolled && selectedView === 'daily') { loadTasks(); renderTasks(); showToast(`New day, ${username}! Your tasks are fresh again. Let's go! 💪`, "💪", 4500); } else if (selectedView !== 'daily') resetForNewDay(true); resetWeekdayTasksForToday(); }, 30000);
     setInterval(checkTaskTimers, 1000);
+    // Notification permission banner (must be tapped by the user), birthday greeting, today's reminders.
+    function setupNotifications() {
+        const supported = "Notification" in window;
+        const panelEl = document.querySelector(".task-panel");
+        if (supported && Notification.permission === "default" && panelEl && !$("notifyBanner")) {
+            const bar = document.createElement("div");
+            bar.id = "notifyBanner"; bar.className = "notify-banner";
+            bar.innerHTML = '<span class="notify-text">Turn on notifications so your phone or laptop alerts you when a task time, reminder or birthday arrives.</span><button type="button" class="btn btn-primary notify-allow">Allow</button><button type="button" class="notify-later" aria-label="Hide">✕</button>';
+            panelEl.parentNode.insertBefore(bar, panelEl);
+            bar.querySelector(".notify-later").addEventListener("click", () => bar.remove());
+            bar.querySelector(".notify-allow").addEventListener("click", () => {
+                const done = result => { bar.remove(); if (result === "granted") { showToast("Notifications are on.", "✓"); notifyBrowser("TO DO Daily", "Notifications are on. You will be alerted for task times, reminders and birthdays."); } };
+                try { const r = Notification.requestPermission(done); if (r && r.then) r.then(done); } catch { bar.remove(); }
+            });
+        }
+        // Birthday greeting (once per year)
+        try {
+            const accounts = JSON.parse(localStorage.getItem("todoDaily_accounts") || "{}");
+            const dob = String((accounts[email] || {}).dob || "");
+            const m = dob.match(/^(\d{4})-(\d{2})-(\d{2})$/), now = new Date();
+            if (m && Number(m[2]) === now.getMonth() + 1 && Number(m[3]) === now.getDate()) {
+                const key = `todoDaily_birthdayGreeted_${email}`;
+                if (localStorage.getItem(key) !== String(now.getFullYear())) {
+                    localStorage.setItem(key, String(now.getFullYear()));
+                    const text = `Happy Birthday, ${username}! 🎂 Wishing you a wonderful year ahead. — From To Do Daily`;
+                    notifyBrowser("Happy Birthday from To Do Daily 🎂", `Happy Birthday, ${username}! Have a wonderful day.`, "birthday");
+                    setTimeout(() => showTimedAlert("Happy Birthday from To Do Daily 🎂", text, [{ label: "Thank you!", primary: true, action: () => {} }]), 800);
+                }
+            }
+        } catch {}
+        // Reminders that fall on today
+        try {
+            const key = `todoDaily_reminderDay_${email}`, today = dateKey(new Date());
+            if (localStorage.getItem(key) !== today) {
+                const todays = reminders.filter(r => !r.notified && dateKey(new Date(Number(r.timestamp))) === today && Number(r.timestamp) > Date.now());
+                if (todays.length) {
+                    localStorage.setItem(key, today);
+                    notifyBrowser("Reminders for today", todays.length === 1 ? `Today: ${todays[0].title}` : `You have ${todays.length} reminders today.`, "reminders-today");
+                }
+            }
+        } catch {}
+    }
+    setupNotifications();
     initializeTaskAlarms(); requestAlarmNotifications(); setInterval(checkTaskAlarms,1000);
 
     // Clear Data: remove only this user's task/progress/reminder state, preserving account, photo, theme, permissions, and session.
