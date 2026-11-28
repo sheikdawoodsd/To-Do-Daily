@@ -727,7 +727,7 @@ function initializeDashboard(initialAccount) {
         const now=Date.now();let changed=false;
         for(const reminder of reminders){if(reminder.notified||reminder.missedNotified)continue;const when=Number(reminder.timestamp);if(when>now)continue;
             if(when>=reminderPageOpenedAt){reminder.notified=true;changed=true;notifyBrowser(`Reminder: ${reminder.title}`,"It's time for your reminder.",`reminder-${reminder.id}`);$("alertModalTitle").textContent=`Reminder: ${reminder.title}`;$("alertModalDescription").textContent="It's time for your reminder.";$("alertModalActions").replaceChildren();const close=document.createElement("button");close.type="button";close.className="btn btn-primary modal-action";close.textContent="Got it";close.addEventListener("click",()=>{$("alertModal").hidden=true;});$("alertModalActions").appendChild(close);$("alertModal").hidden=false;alertBeep();requestAnimationFrame(()=>close.focus());}
-            else {reminder.missedNotified=true;reminder.notified=true;changed=true;showToast(`Missed reminder: ${reminder.title}`,"!",5000);}
+            else {reminder.missedNotified=true;reminder.notified=true;changed=true;notifyBrowser(`Missed reminder: ${reminder.title}`,"This reminder time passed while the app was closed.",`reminder-${reminder.id}`);showToast(`Missed reminder: ${reminder.title}`,"!",5000);}
         }
         if(changed){saveReminders();if(!$("reminderCalendarModal").hidden)renderReminderLists();}
     }
@@ -1072,6 +1072,34 @@ function initializeDashboard(initialAccount) {
         writeJson(chatKey, list.slice(-200));
         refreshChat();
     }
+    function updateChatMessage(id, patch) {
+        const list = readChat().map(m => m.id === id ? { ...m, ...patch } : m);
+        writeJson(chatKey, list);
+    }
+    const LIST_CHOICES = [{ label: "Daily Progress", list: "daily" }, { label: "Weekdays", list: "weekdays" }, { label: "Weekend", list: "weekend" }];
+    const LIST_LABELS = { daily: "Daily Progress", weekdays: "Weekdays (Mon–Fri)", weekend: "Weekend" };
+    function askWhereToAdd(taskText, lead) {
+        const list = readChat();
+        list.push({ id: makeId(), role: "bot", text: lead || `Where should I add “${taskText}”?`, ts: Date.now(), choices: LIST_CHOICES, task: taskText });
+        writeJson(chatKey, list.slice(-200));
+        refreshChat();
+    }
+    function chooseList(message, choice) {
+        updateChatMessage(message.id, { chosen: choice.list });
+        const notes = applyChatActions([{ type: "add_task", text: message.task, list: choice.list }]);
+        addChatMessage("bot", notes.length ? notes.map(n => "✓ " + n).join("\n") : "I couldn't add that. Please try again.");
+    }
+    // English commands like "add this task drink 5 liters of water in daily progress"
+    function parseAddCommand(text) {
+        const m = text.trim().match(/^(?:please\s+)?(?:add|create|put)\s+(?:this\s+|a\s+|new\s+|the\s+)*(?:task\s*)?[:\-,]?\s*(.+)$/i);
+        if (!m) return null;
+        let body = m[1].trim(), list = null;
+        const tail = body.match(/\s*(?:,\s*)?(?:in|to|into|under|on)\s+(?:the\s+)?(daily progress|daily|week ?days?|weekend)\s*\.?$/i);
+        if (tail) { const w = tail[1].toLowerCase(); list = w.startsWith("daily") ? "daily" : w.startsWith("weekend") ? "weekend" : "weekdays"; body = body.slice(0, tail.index).trim(); }
+        body = body.replace(/^(?:task\s*)/i, "").replace(/[.!]+$/, "").trim();
+        if (!body || body.length > 200) return null;
+        return { text: body, list };
+    }
     function askNextMissed() {
         const state = readChatState(), list = readMissed();
         if (state.activeId && list.some(m => m.id === state.activeId && m.reason === null)) return;
@@ -1113,7 +1141,7 @@ function initializeDashboard(initialAccount) {
             if (!response.ok) return null;
             const data = await response.json();
             if (!data || typeof data.reply !== "string" || !data.reply.trim()) return null;
-            return { reply: data.reply.trim(), actions: Array.isArray(data.actions) ? data.actions.slice(0, 5) : [], reasonGiven: data.reasonGiven === true };
+            return { reply: data.reply.trim(), actions: Array.isArray(data.actions) ? data.actions.slice(0, 5) : [], reasonGiven: data.reasonGiven === true, askList: typeof data.askList === "string" ? data.askList.trim().slice(0, 200) : "" };
         } catch { return null; } finally { clearTimeout(timer); }
     }
     // Task changes the assistant asks for. Each one is checked here before anything is saved.
@@ -1167,6 +1195,7 @@ function initializeDashboard(initialAccount) {
     }
     // Built-in answers used when the AI service is not connected, so the bot never goes silent.
     function localBrain(text) {
+        if (/[\u0B80-\u0BFF]/.test(text)) return `வணக்கம் ${username}! 😊 நான் உங்கள் To Do Daily சாட் பாட். இப்போது என் AI இணைப்பு தயாராகவில்லை, ஆனால் "add task ..." என்று சொன்னால் டாஸ்க் சேர்ப்பேன்.`;
         const t = text.toLowerCase().replace(/[^a-z0-9\s']/g, " ").replace(/\s+/g, " ").trim();
         const has = re => re.test(t);
         if (has(/\b(your name|who are you|what are you|ur name)\b/)) return "I'm your To Do Daily chat bot. You can ask me any question! 😊";
@@ -1183,6 +1212,14 @@ function initializeDashboard(initialAccount) {
         if (chatBusy) return;
         addChatMessage("user", text);
         const active = activeMissed();
+        const cmd = parseAddCommand(text);
+        if (cmd && !active) {
+            if (cmd.list) {
+                const notes = applyChatActions([{ type: "add_task", text: cmd.text, list: cmd.list }]);
+                addChatMessage("bot", notes.length ? `Done! 🎉\n${notes.map(n => "✓ " + n).join("\n")}` : "I couldn't add that. Please try again.");
+            } else askWhereToAdd(cmd.text);
+            return;
+        }
         chatBusy = true; chatTyping = true; refreshChat();
         const result = await askAssistant(active);
         chatBusy = false; chatTyping = false;
@@ -1204,7 +1241,8 @@ function initializeDashboard(initialAccount) {
         }
         const notes = applyChatActions(result.actions);
         if (active && result.reasonGiven) recordReason(active, text);
-        addChatMessage("bot", notes.length ? `${result.reply}\n\n${notes.map(n => "✓ " + n).join("\n")}` : result.reply);
+        if (result.askList && !notes.length) askWhereToAdd(result.askList, result.reply);
+        else addChatMessage("bot", notes.length ? `${result.reply}\n\n${notes.map(n => "✓ " + n).join("\n")}` : result.reply);
         if (active && result.reasonGiven) askNextMissed();
     }
     function refreshChat() {
@@ -1221,6 +1259,18 @@ function initializeDashboard(initialAccount) {
             bubble.className = `chat-msg chat-${message.role}`;
             bubble.textContent = message.text;
             log.appendChild(bubble);
+            if (message.choices) {
+                const row = document.createElement("div");
+                row.className = "chat-choices";
+                message.choices.forEach(choice => {
+                    const b = document.createElement("button");
+                    b.type = "button"; b.className = "chat-choice"; b.textContent = choice.label;
+                    if (message.chosen) { b.disabled = true; if (message.chosen === choice.list) b.classList.add("picked"); }
+                    else b.addEventListener("click", () => chooseList(message, choice));
+                    row.appendChild(b);
+                });
+                log.appendChild(row);
+            }
         });
         if (chatTyping) {
             const typing = document.createElement("div");
@@ -1244,6 +1294,34 @@ function initializeDashboard(initialAccount) {
         chatUi.panel.hidden = true;
         chatUi.fab.setAttribute("aria-expanded", "false");
     }
+    // Voice input: speech is turned into text, put in the chat box and sent.
+    function setupVoice(mic, langButton) {
+        const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        const langKey = `todoDaily_voiceLang_${email}`;
+        let voiceLang = localStorage.getItem(langKey) === "ta-IN" ? "ta-IN" : "en-IN", recognition = null;
+        const paint = () => { langButton.textContent = voiceLang === "ta-IN" ? "தமிழ்" : "EN"; };
+        paint();
+        langButton.addEventListener("click", () => { voiceLang = voiceLang === "ta-IN" ? "en-IN" : "ta-IN"; try { localStorage.setItem(langKey, voiceLang); } catch {} paint(); if (recognition) recognition.stop(); });
+        mic.addEventListener("click", () => {
+            if (recognition) { recognition.stop(); return; }
+            if (!Recognition) { addChatMessage("bot", "Voice input isn't supported in this browser. You can use the microphone on your keyboard, or open the app in Chrome or Safari. / இந்த பிரவுசரில் குரல் வசதி இல்லை; கீபோர்டின் மைக்கை பயன்படுத்துங்கள்."); return; }
+            let failed = "";
+            const rec = new Recognition();
+            rec.lang = voiceLang; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+            rec.onresult = event => { let heard = ""; for (let i = 0; i < event.results.length; i++) heard += event.results[i][0].transcript; chatUi.input.value = heard; };
+            rec.onerror = event => { failed = event.error || "error"; };
+            rec.onend = () => {
+                recognition = null; mic.classList.remove("listening"); mic.setAttribute("aria-pressed", "false");
+                if (failed === "not-allowed" || failed === "service-not-allowed") { addChatMessage("bot", "I need microphone permission to hear you. Please allow the microphone for this site and try again. / மைக் அனுமதி தேவை."); return; }
+                const heard = chatUi.input.value.trim().replace(/\s+/g, " ");
+                if (!heard) { if (failed === "no-speech") showToast("I didn't hear anything. Tap the mic and speak.", "!"); return; }
+                chatUi.input.value = "";
+                if (!chatBusy) handleUserReply(heard);
+            };
+            try { recognition = rec; rec.start(); mic.classList.add("listening"); mic.setAttribute("aria-pressed", "true"); chatUi.input.value = ""; }
+            catch { recognition = null; }
+        });
+    }
     function buildChatUI() {
         const fab = document.createElement("button");
         fab.type = "button"; fab.id = "chatFab"; fab.className = "chat-fab";
@@ -1252,10 +1330,11 @@ function initializeDashboard(initialAccount) {
         const chatPanel = document.createElement("section");
         chatPanel.id = "chatPanel"; chatPanel.className = "chat-panel"; chatPanel.hidden = true;
         chatPanel.setAttribute("role", "dialog"); chatPanel.setAttribute("aria-label", "Daily coach chat");
-        chatPanel.innerHTML = `<header class="chat-header"><div><strong>Daily Coach</strong><small>Checks in on tasks you miss</small></div><button type="button" class="icon-button chat-close" aria-label="Close chat">×</button></header><div class="chat-log" id="chatLog" aria-live="polite"></div><form class="chat-form" id="chatForm" novalidate><input id="chatInput" type="text" maxlength="500" placeholder="Message Daily Coach…" autocomplete="off" aria-label="Message Daily Coach"><button class="chat-send" type="submit" aria-label="Send">➤</button></form>`;
+        chatPanel.innerHTML = `<header class="chat-header"><div><strong>Daily Coach</strong><small>Checks in on tasks you miss</small></div><button type="button" class="icon-button chat-close" aria-label="Close chat">×</button></header><div class="chat-log" id="chatLog" aria-live="polite"></div><form class="chat-form" id="chatForm" novalidate><input id="chatInput" type="text" maxlength="500" placeholder="Type a message…" autocomplete="off" aria-label="Message Daily Coach"><button class="chat-lang" id="chatLang" type="button" aria-label="Voice language">EN</button><button class="chat-mic" id="chatMic" type="button" aria-label="Speak your message"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button class="chat-send" type="submit" aria-label="Send">➤</button></form>`;
         document.body.append(fab, chatPanel);
         chatUi = { fab, panel: chatPanel, badge: fab.querySelector(".chat-badge"), log: chatPanel.querySelector(".chat-log"), input: chatPanel.querySelector("#chatInput") };
         fab.addEventListener("click", () => chatUi.panel.hidden ? openChat() : closeChat());
+        setupVoice(chatPanel.querySelector("#chatMic"), chatPanel.querySelector("#chatLang"));
         chatPanel.querySelector(".chat-close").addEventListener("click", closeChat);
         chatPanel.querySelector("#chatForm").addEventListener("submit", event => {
             event.preventDefault();
@@ -1296,9 +1375,21 @@ function initializeDashboard(initialAccount) {
         const tomorrow=scheduled.getTime()<=now.getTime(); if(tomorrow)scheduled.setDate(scheduled.getDate()+1);
         return {scheduledAt:scheduled.getTime(), tomorrow, label:timeLabel(scheduled)};
     }
+    function themedNotificationIcon() {
+        try {
+            const accent = (getComputedStyle(document.documentElement).getPropertyValue("--accent") || "#e50914").trim() || "#e50914";
+            const c = document.createElement("canvas"); c.width = c.height = 192;
+            const g = c.getContext("2d");
+            g.fillStyle = accent; g.beginPath(); g.roundRect ? g.roundRect(0, 0, 192, 192, 44) : g.rect(0, 0, 192, 192); g.fill();
+            g.strokeStyle = "#fff"; g.lineWidth = 18; g.lineCap = "round"; g.lineJoin = "round";
+            g.beginPath(); g.moveTo(52, 100); g.lineTo(84, 132); g.lineTo(142, 64); g.stroke();
+            return c.toDataURL("image/png");
+        } catch { return "icons/icon-192.png"; }
+    }
     function notifyBrowser(title, body, tag) {
         if (!("Notification" in window) || Notification.permission !== "granted") return;
-        const options = { body, icon: "icons/icon-192.png", badge: "icons/icon-192.png", tag: tag || "todo-daily", renotify: true, data: { url: "todo.html" } };
+        const icon = themedNotificationIcon();
+        const options = { body, icon, badge: icon, tag: tag || "todo-daily", renotify: true, data: { url: "todo.html" } };
         const fallback = () => { try { new Notification(title, options); } catch {} };
         if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
             navigator.serviceWorker.getRegistration().then(reg => { if (reg && reg.showNotification) reg.showNotification(title, options).catch(fallback); else fallback(); }).catch(fallback);
