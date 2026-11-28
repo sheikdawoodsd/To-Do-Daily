@@ -866,8 +866,9 @@ function initializeDashboard(initialAccount) {
         const ordered = [...tasks.filter(task => !task.completed), ...tasks.filter(task => task.completed)];
         const visible = ordered.filter(task => filter === "active" ? !task.completed : filter === "completed" ? task.completed : true);
         const list = taskListElement;
-        const previousRects = new Map([...list.children].map(item => [item.dataset.taskId, item.getBoundingClientRect()]));
-        list.replaceChildren();
+        const planList = $("planTaskList");
+        const previousRects = new Map([...list.children, ...(planList ? planList.children : [])].map(item => [item.dataset.taskId, item.getBoundingClientRect()]));
+        list.replaceChildren(); if (planList) planList.replaceChildren();
         visible.forEach(task => {
             const li = document.createElement("li");
             li.className = "task-item";
@@ -893,7 +894,6 @@ function initializeDashboard(initialAccount) {
             if (task.alarm && Number.isInteger(task.alarm.hour) && Number.isInteger(task.alarm.minute)) {
                 const alarmBadge=document.createElement("small");alarmBadge.className="task-time-badge task-alarm-badge";alarmBadge.innerHTML=ALARM_SVG;alarmBadge.append(document.createTextNode(` ${formatAlarmTime(task.alarm)}${task.alarm.repeatDaily?" · Daily":""}`));copy.appendChild(alarmBadge);
             }
-            if (task.oneDay) { const dayBadge=document.createElement("small"); dayBadge.className="task-time-badge task-oneday-badge"; dayBadge.textContent="Today only · clears at 4 AM"; copy.appendChild(dayBadge); }
             const alarmButton=document.createElement("button");alarmButton.type="button";alarmButton.className="task-alarm-button"+(task.alarm?" has-alarm":"");alarmButton.innerHTML=ALARM_SVG;alarmButton.setAttribute("aria-label",`Set alarm for ${task.text}`);alarmButton.title="Set or change alarm";alarmButton.addEventListener("click",()=>openAlarmEditor(task.id));
             const remove = document.createElement("button");
             remove.type = "button";
@@ -904,7 +904,7 @@ function initializeDashboard(initialAccount) {
             text.addEventListener("click", () => toggleTask(task.id));
             remove.addEventListener("click", () => deleteTask(task.id, li));
             li.append(check, copy, alarmButton, remove);
-            list.appendChild(li);
+            (planList && selectedView === "daily" && task.oneDay ? planList : list).appendChild(li);
             const old = previousRects.get(task.id);
             if (old) {
                 const next = li.getBoundingClientRect();
@@ -1016,7 +1016,8 @@ function initializeDashboard(initialAccount) {
                     <p id="dailyTaskError" class="field-error" role="alert"></p>
                 </form>
             </div>
-        </div>`;
+        </div>
+        <ul class="task-list plan-task-list" id="planTaskList" aria-label="Today's plan"></ul>`;
     panel.insertBefore(dailyBox, panel.querySelector(".list-footer"));
     $("dailyTaskToggle").addEventListener("click", () => {
         const open = dailyBox.classList.toggle("open");
@@ -1039,7 +1040,7 @@ function initializeDashboard(initialAccount) {
         renderTasks();
         input.value = "";
         input.focus({ preventScroll: true });
-        showToast("Added for today only. It clears at 4 AM.", "✓", 2600);
+        showToast("Added to your plan for today.", "✓", 2200);
     });
 
     // Chat assistant: asks why a task was missed after the 4 AM rollover and keeps the whole history.
@@ -1072,33 +1073,58 @@ function initializeDashboard(initialAccount) {
         writeJson(chatKey, list.slice(-200));
         refreshChat();
     }
+    let lastAdded = null;
+    const POSITION_WORDS = { first: 1, "1st": 1, one: 1, top: "top", second: 2, "2nd": 2, two: 2, third: 3, "3rd": 3, three: 3, fourth: 4, "4th": 4, fifth: 5, "5th": 5, last: "bottom", bottom: "bottom", end: "bottom" };
+    function positionFrom(word) {
+        const w = String(word).toLowerCase();
+        if (w in POSITION_WORDS) return POSITION_WORDS[w];
+        const n = parseInt(w, 10);
+        return Number.isInteger(n) && n > 0 ? n : null;
+    }
+    const POS_TOKEN = "(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|top|last|bottom|end)";
     function updateChatMessage(id, patch) {
         const list = readChat().map(m => m.id === id ? { ...m, ...patch } : m);
         writeJson(chatKey, list);
     }
     const LIST_CHOICES = [{ label: "Daily Progress", list: "daily" }, { label: "Weekdays", list: "weekdays" }, { label: "Weekend", list: "weekend" }];
     const LIST_LABELS = { daily: "Daily Progress", weekdays: "Weekdays (Mon–Fri)", weekend: "Weekend" };
-    function askWhereToAdd(taskText, lead) {
+    function askWhereToAdd(taskText, lead, position) {
         const list = readChat();
-        list.push({ id: makeId(), role: "bot", text: lead || `Where should I add “${taskText}”?`, ts: Date.now(), choices: LIST_CHOICES, task: taskText });
+        list.push({ id: makeId(), role: "bot", text: lead || `Where should I add “${taskText}”?`, ts: Date.now(), choices: LIST_CHOICES, task: taskText, position: position ?? null });
         writeJson(chatKey, list.slice(-200));
         refreshChat();
     }
     function chooseList(message, choice) {
         updateChatMessage(message.id, { chosen: choice.list });
-        const notes = applyChatActions([{ type: "add_task", text: message.task, list: choice.list }]);
+        const notes = applyChatActions([{ type: "add_task", text: message.task, list: choice.list, position: message.position }]);
         addChatMessage("bot", notes.length ? notes.map(n => "✓ " + n).join("\n") : "I couldn't add that. Please try again.");
     }
     // English commands like "add this task drink 5 liters of water in daily progress"
     function parseAddCommand(text) {
         const m = text.trim().match(/^(?:please\s+)?(?:add|create|put)\s+(?:this\s+|a\s+|new\s+|the\s+)*(?:task\s*)?[:\-,]?\s*(.+)$/i);
         if (!m) return null;
-        let body = m[1].trim(), list = null;
-        const tail = body.match(/\s*(?:,\s*)?(?:in|to|into|under|on)\s+(?:the\s+)?(daily progress|daily|week ?days?|weekend)\s*\.?$/i);
-        if (tail) { const w = tail[1].toLowerCase(); list = w.startsWith("daily") ? "daily" : w.startsWith("weekend") ? "weekend" : "weekdays"; body = body.slice(0, tail.index).trim(); }
-        body = body.replace(/^(?:task\s*)/i, "").replace(/[.!]+$/, "").trim();
+        let body = m[1].trim().replace(/[.!]+$/, ""), list = null, position = null;
+        for (let pass = 0; pass < 3; pass++) {
+            let t = !list && body.match(/\s*(?:,\s*)?(?:in|to|into|under|on)\s+(?:the\s+)?(daily progress|daily|week ?days?|weekend)\s*$/i);
+            if (t) { const w = t[1].toLowerCase(); list = w.startsWith("daily") ? "daily" : w.startsWith("weekend") ? "weekend" : "weekdays"; body = body.slice(0, t.index).trim(); continue; }
+            t = position === null && (body.match(new RegExp("\\s*(?:,\\s*)?(?:at|as|in|on|to)?\\s*(?:the\\s+)?" + POS_TOKEN + "\\s+(?:position|place|spot)\\s*$", "i")) || body.match(new RegExp("\\s*(?:,\\s*)?(?:at|as|on|to)\\s+(?:the\\s+)?" + POS_TOKEN + "\\s*$", "i")) || body.match(/\s*(?:,\s*)?(?:at\s+|in\s+)?position\s+(\d+)\s*$/i));
+            if (t) { position = positionFrom(t[1]); body = body.slice(0, t.index).trim(); continue; }
+            break;
+        }
+        body = body.replace(/^(?:task\s*)/i, "").trim();
         if (!body || body.length > 200) return null;
-        return { text: body, list };
+        return { text: body, list, position };
+    }
+    // "first position", "move it to the top", "move milk to 2nd position"
+    function parseMoveCommand(text) {
+        const t = text.trim().replace(/[.!]+$/, "");
+        let m = t.match(new RegExp("^(?:please\\s+)?(?:(?:put|move|make|add|place|set|change)\\s+(?:it|that|this|the task)?\\s*)?(?:at|in|to|as|on)?\\s*(?:the\\s+)?" + POS_TOKEN + "(?:\\s+(?:position|place|spot))?$", "i"));
+        if (m && lastAdded) return { text: lastAdded.text, list: lastAdded.list, position: positionFrom(m[1]) };
+        m = t.match(/^(?:please\s+)?(?:at|in|to|as)?\s*position\s+(\d+)$/i);
+        if (m && lastAdded) return { text: lastAdded.text, list: lastAdded.list, position: positionFrom(m[1]) };
+        m = t.match(new RegExp("^(?:please\\s+)?move\\s+(.+?)\\s+(?:to|at)\\s+(?:the\\s+)?" + POS_TOKEN + "(?:\\s+(?:position|place|spot))?$", "i"));
+        if (m) return { text: m[1].trim(), list: null, position: positionFrom(m[2]) };
+        return null;
     }
     function askNextMissed() {
         const state = readChatState(), list = readMissed();
@@ -1126,7 +1152,8 @@ function initializeDashboard(initialAccount) {
             name: username,
             now: new Date().toLocaleString("en-US", { weekday: "long", hour: "numeric", minute: "2-digit" }),
             today: dateKey(appNow()), dayStartsAt: "4 AM",
-            daily: brief(readTaskArray(dailyStorageKey)),
+            daily: brief(readTaskArray(dailyStorageKey).filter(t => !t.oneDay)),
+            todayPlan: readTaskArray(dailyStorageKey).filter(t => t.oneDay).slice(0, 40).map(t => ({ text: t.text.slice(0, 120), done: t.completed })),
             weekdays: byDay(dayIds.slice(0, 5)), weekend: byDay(dayIds.slice(5)),
             pendingCheckIn: active ? { task: active.text, when: dayWord(active.day) } : null
         };
@@ -1150,11 +1177,14 @@ function initializeDashboard(initialAccount) {
         let changed = false;
         const clean = v => typeof v === "string" ? v.trim().replace(/\s+/g, " ").slice(0, 200) : "";
         const place = (list, task, position) => {
-            let index = list.length;
-            if (position === "top") index = 0;
-            else if (Number.isInteger(Number(position)) && Number(position) > 0) index = Math.min(Number(position) - 1, list.length);
+            // Position counts only the tasks of the same kind (Daily Progress tasks, not today's plan).
+            const same = list.map((t, i) => (!!t.oneDay === !!task.oneDay ? i : -1)).filter(i => i >= 0);
+            let slot = same.length;
+            if (position === "top") slot = 0;
+            else if (Number.isInteger(Number(position)) && Number(position) > 0) slot = Math.min(Number(position) - 1, same.length);
+            const index = slot < same.length ? same[slot] : (same.length ? same[same.length - 1] + 1 : list.length);
             list.splice(index, 0, task);
-            return index + 1;
+            return slot + 1;
         };
         const addTo = (key, extra, text, position) => {
             const list = readTaskArray(key);
@@ -1162,21 +1192,39 @@ function initializeDashboard(initialAccount) {
             return writeJson(key, list) ? number : 0;
         };
         const completions = [];
+        const moveTask = (listName, textLower, position) => {
+            const keys = listName === "weekdays" ? dayIds.slice(0, 5).map(d => `${weekTasksKey}_${d}`) : listName === "weekend" ? dayIds.slice(5).map(d => `${weekTasksKey}_${d}`) : [dailyStorageKey];
+            let moved = 0, title = "";
+            keys.forEach(key => {
+                const list = readTaskArray(key);
+                const at = list.findIndex(t => !t.oneDay && t.text.toLowerCase() === textLower) !== -1 ? list.findIndex(t => !t.oneDay && t.text.toLowerCase() === textLower) : list.findIndex(t => !t.oneDay && textLower && t.text.toLowerCase().includes(textLower));
+                if (at === -1) return;
+                const [task] = list.splice(at, 1); title = task.text;
+                const n = place(list, task, position);
+                if (writeJson(key, list)) { moved = n; }
+            });
+            return moved ? { n: moved, title } : null;
+        };
         actions.forEach(action => {
             if (!action || typeof action !== "object") return;
             const text = clean(action.text);
             if (action.type === "add_today_task" && text) {
                 const n = addTo(dailyStorageKey, { oneDay: true, day: dateKey(appNow()) }, text, action.position);
-                if (n) { changed = true; notes.push(`Added “${text}” to Daily Progress as a today-only task, at position ${n}.`); }
+                if (n) { changed = true; notes.push(`Added “${text}” to your plan for today.`); }
             } else if (action.type === "add_task" && text && action.list === "daily") {
                 const n = addTo(dailyStorageKey, {}, text, action.position);
-                if (n) { changed = true; notes.push(`Added “${text}” to Daily Progress at position ${n}.`); }
+                if (n) { changed = true; lastAdded = { list: "daily", text }; notes.push(`Added “${text}” to Daily Progress at position ${n}.`); }
             } else if (action.type === "add_task" && text && (action.list === "weekdays" || action.list === "weekend")) {
                 const pool = action.list === "weekdays" ? dayIds.slice(0, 5) : dayIds.slice(5);
                 let days = Array.isArray(action.days) ? action.days.filter(d => pool.includes(d)) : [];
                 if (!days.length) days = pool;
                 const done = days.filter(d => addTo(`${weekTasksKey}_${d}`, {}, text, action.position));
-                if (done.length) { changed = true; notes.push(`Added “${text}” to ${done.map(dayShortName).join(", ")}.`); }
+                if (done.length) { changed = true; lastAdded = { list: action.list, text }; notes.push(`Added “${text}” to ${done.map(dayShortName).join(", ")}.`); }
+            } else if (action.type === "move_task" && text) {
+                let result = null, used = action.list;
+                for (const name of (action.list ? [action.list] : ["daily", "weekdays", "weekend"])) { result = moveTask(name, text.toLowerCase(), action.position); if (result) { used = name; break; } }
+                if (result) { changed = true; lastAdded = { list: used, text: result.title }; notes.push(`Moved “${result.title}” to position ${result.n}.`); }
+                else notes.push(`I couldn't find “${text}” to move.`);
             } else if (action.type === "complete_task") {
                 completions.push({ text: text.toLowerCase(), number: Number(action.number) || 0 });
             }
@@ -1195,7 +1243,7 @@ function initializeDashboard(initialAccount) {
     }
     // Built-in answers used when the AI service is not connected, so the bot never goes silent.
     function localBrain(text) {
-        if (/[\u0B80-\u0BFF]/.test(text)) return `வணக்கம் ${username}! 😊 நான் உங்கள் To Do Daily சாட் பாட். இப்போது என் AI இணைப்பு தயாராகவில்லை, ஆனால் "add task ..." என்று சொன்னால் டாஸ்க் சேர்ப்பேன்.`;
+        if (/[\u0B80-\u0BFF]/.test(text)) return `Hello ${username}! 😊 I\u2019m your To Do Daily chat bot. My AI connection isn\u2019t switched on yet, but I can still add tasks. Try saying \u201cadd task drink water in daily progress\u201d.`;
         const t = text.toLowerCase().replace(/[^a-z0-9\s']/g, " ").replace(/\s+/g, " ").trim();
         const has = re => re.test(t);
         if (has(/\b(your name|who are you|what are you|ur name)\b/)) return "I'm your To Do Daily chat bot. You can ask me any question! 😊";
@@ -1212,12 +1260,18 @@ function initializeDashboard(initialAccount) {
         if (chatBusy) return;
         addChatMessage("user", text);
         const active = activeMissed();
+        const move = !active && parseMoveCommand(text);
+        if (move && move.position !== null) {
+            const notes = applyChatActions([{ type: "move_task", text: move.text, list: move.list, position: move.position }]);
+            addChatMessage("bot", notes.length ? `Done! 🎉\n${notes.map(n => "✓ " + n).join("\n")}` : "I couldn't move that. Please try again.");
+            return;
+        }
         const cmd = parseAddCommand(text);
         if (cmd && !active) {
             if (cmd.list) {
-                const notes = applyChatActions([{ type: "add_task", text: cmd.text, list: cmd.list }]);
+                const notes = applyChatActions([{ type: "add_task", text: cmd.text, list: cmd.list, position: cmd.position }]);
                 addChatMessage("bot", notes.length ? `Done! 🎉\n${notes.map(n => "✓ " + n).join("\n")}` : "I couldn't add that. Please try again.");
-            } else askWhereToAdd(cmd.text);
+            } else askWhereToAdd(cmd.text, undefined, cmd.position);
             return;
         }
         chatBusy = true; chatTyping = true; refreshChat();
@@ -1281,20 +1335,36 @@ function initializeDashboard(initialAccount) {
         }
         if (stick || !chatUi.panel.hidden) log.scrollTop = log.scrollHeight;
     }
+    // Keeps the bottom sheet above the on-screen keyboard.
+    function fitChatToViewport() {
+        if (!chatUi) return;
+        const panelEl = chatUi.panel, vv = window.visualViewport;
+        panelEl.style.bottom = ""; panelEl.style.height = "";
+        if (panelEl.hidden || !vv) return;
+        const gap = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+        if (gap > 0) {
+            panelEl.style.bottom = gap + "px";
+            panelEl.style.height = Math.round(panelEl.classList.contains("maximized") ? vv.height : Math.min(window.innerHeight * 0.5, vv.height)) + "px";
+        }
+    }
     function openChat() {
         if (!readChat().length) addChatMessage("bot", `Hi ${username}! How can I help you today? What's your plan?`);
         askNextMissed();
         chatUi.panel.hidden = false;
+        chatUi.fab.classList.add("chat-open");
         chatUi.fab.setAttribute("aria-expanded", "true");
+        fitChatToViewport();
         refreshChat();
         setTimeout(() => chatUi.input.focus({ preventScroll: true }), 50);
     }
     function closeChat() {
         if (!chatUi) return;
         chatUi.panel.hidden = true;
+        fitChatToViewport();
+        chatUi.fab.classList.remove("chat-open");
         chatUi.fab.setAttribute("aria-expanded", "false");
     }
-    // Voice input: speech is turned into text, put in the chat box and sent.
+    // Voice input: speech is turned into text in the chat box; the user presses Enter to send.
     function setupVoice(mic, langButton) {
         const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
         const langKey = `todoDaily_voiceLang_${email}`;
@@ -1304,7 +1374,7 @@ function initializeDashboard(initialAccount) {
         langButton.addEventListener("click", () => { voiceLang = voiceLang === "ta-IN" ? "en-IN" : "ta-IN"; try { localStorage.setItem(langKey, voiceLang); } catch {} paint(); if (recognition) recognition.stop(); });
         mic.addEventListener("click", () => {
             if (recognition) { recognition.stop(); return; }
-            if (!Recognition) { addChatMessage("bot", "Voice input isn't supported in this browser. You can use the microphone on your keyboard, or open the app in Chrome or Safari. / இந்த பிரவுசரில் குரல் வசதி இல்லை; கீபோர்டின் மைக்கை பயன்படுத்துங்கள்."); return; }
+            if (!Recognition) { addChatMessage("bot", "Voice input isn't supported in this browser. You can use the microphone on your keyboard, or open the app in Chrome or Safari."); return; }
             let failed = "";
             const rec = new Recognition();
             rec.lang = voiceLang; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
@@ -1312,11 +1382,11 @@ function initializeDashboard(initialAccount) {
             rec.onerror = event => { failed = event.error || "error"; };
             rec.onend = () => {
                 recognition = null; mic.classList.remove("listening"); mic.setAttribute("aria-pressed", "false");
-                if (failed === "not-allowed" || failed === "service-not-allowed") { addChatMessage("bot", "I need microphone permission to hear you. Please allow the microphone for this site and try again. / மைக் அனுமதி தேவை."); return; }
+                if (failed === "not-allowed" || failed === "service-not-allowed") { addChatMessage("bot", "I need microphone permission to hear you. Please allow the microphone for this site and try again."); return; }
                 const heard = chatUi.input.value.trim().replace(/\s+/g, " ");
                 if (!heard) { if (failed === "no-speech") showToast("I didn't hear anything. Tap the mic and speak.", "!"); return; }
-                chatUi.input.value = "";
-                if (!chatBusy) handleUserReply(heard);
+                chatUi.input.value = heard;
+                chatUi.input.focus({ preventScroll: true });
             };
             try { recognition = rec; rec.start(); mic.classList.add("listening"); mic.setAttribute("aria-pressed", "true"); chatUi.input.value = ""; }
             catch { recognition = null; }
@@ -1330,10 +1400,17 @@ function initializeDashboard(initialAccount) {
         const chatPanel = document.createElement("section");
         chatPanel.id = "chatPanel"; chatPanel.className = "chat-panel"; chatPanel.hidden = true;
         chatPanel.setAttribute("role", "dialog"); chatPanel.setAttribute("aria-label", "Daily coach chat");
-        chatPanel.innerHTML = `<header class="chat-header"><div><strong>Daily Coach</strong><small>Checks in on tasks you miss</small></div><button type="button" class="icon-button chat-close" aria-label="Close chat">×</button></header><div class="chat-log" id="chatLog" aria-live="polite"></div><form class="chat-form" id="chatForm" novalidate><input id="chatInput" type="text" maxlength="500" placeholder="Type a message…" autocomplete="off" aria-label="Message Daily Coach"><button class="chat-lang" id="chatLang" type="button" aria-label="Voice language">EN</button><button class="chat-mic" id="chatMic" type="button" aria-label="Speak your message"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button class="chat-send" type="submit" aria-label="Send">➤</button></form>`;
+        chatPanel.innerHTML = `<header class="chat-header"><button type="button" class="icon-button chat-max" id="chatMax" aria-label="Maximize chat" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button><div><strong>Daily Coach</strong><small>Checks in on tasks you miss</small></div><button type="button" class="icon-button chat-close" aria-label="Close chat">×</button></header><div class="chat-log" id="chatLog" aria-live="polite"></div><form class="chat-form" id="chatForm" novalidate><input id="chatInput" type="text" maxlength="500" placeholder="Type a message…" autocomplete="off" aria-label="Message Daily Coach"><button class="chat-lang" id="chatLang" type="button" aria-label="Voice language">EN</button><button class="chat-mic" id="chatMic" type="button" aria-label="Speak your message"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button class="chat-send" type="submit" aria-label="Send">➤</button></form>`;
         document.body.append(fab, chatPanel);
         chatUi = { fab, panel: chatPanel, badge: fab.querySelector(".chat-badge"), log: chatPanel.querySelector(".chat-log"), input: chatPanel.querySelector("#chatInput") };
         fab.addEventListener("click", () => chatUi.panel.hidden ? openChat() : closeChat());
+        const maxButton = chatPanel.querySelector("#chatMax");
+        maxButton.addEventListener("click", () => {
+            const on = chatPanel.classList.toggle("maximized");
+            maxButton.setAttribute("aria-pressed", String(on)); maxButton.setAttribute("aria-label", on ? "Restore chat size" : "Maximize chat");
+            fitChatToViewport();
+        });
+        if (window.visualViewport) { window.visualViewport.addEventListener("resize", fitChatToViewport); window.visualViewport.addEventListener("scroll", fitChatToViewport); }
         setupVoice(chatPanel.querySelector("#chatMic"), chatPanel.querySelector("#chatLang"));
         chatPanel.querySelector(".chat-close").addEventListener("click", closeChat);
         chatPanel.querySelector("#chatForm").addEventListener("submit", event => {
