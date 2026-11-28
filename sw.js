@@ -1,7 +1,7 @@
 "use strict";
 // Service worker: lets TO DO Daily open fast and work offline.
 // Bump CACHE_VERSION whenever the app files change.
-const CACHE_VERSION = "todo-daily-v2";
+const CACHE_VERSION = "todo-daily-v3";
 const SHELL = [
     "/", "index.html", "verify.html", "profile.html", "todo.html", "account.html",
     "style.css", "auth.js", "verify.js", "profile.js", "todo.js", "account.js", "config.js", "pwa.js",
@@ -52,4 +52,13 @@ self.addEventListener("fetch", event => {
             return response;
         }).catch(() => caches.match(request))
     );
+});
+
+self.addEventListener("notificationclick", event => {
+    event.notification.close();
+    const target = (event.notification.data && event.notification.data.url) || "todo.html";
+    event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(list => {
+        for (const client of list) { if ("focus" in client) return client.focus(); }
+        return self.clients.openWindow(target);
+    }));
 });
