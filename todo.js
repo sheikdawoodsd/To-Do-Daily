@@ -297,23 +297,52 @@ function initializeDashboard(initialAccount) {
     function saveDailyLog(log) {
         try { localStorage.setItem(dailyLogKey, JSON.stringify(log)); } catch { showToast("Could not save progress. Check browser storage.", "!"); }
     }
-    function updatePlannedCount() {
-        const log = readDailyLog(); const today = dateKey(appNow());
+    // Which tasks count for a date: Daily Progress, that weekday's own list (Mon..Fri or Sat/Sun) and today's plan.
+    // Tasks that belong to other days never change this day's percentage.
+    function eligibleTasksForDate(date = appNow()) {
+        const id = dayKeys[(date.getDay() + 6) % 7];
+        return [...readTaskArray(dailyStorageKey), ...readTaskArray(`${weekTasksKey}_${id}`)];
+    }
+    function syncTodayLog(log, completedChange) {
+        const today = dateKey(appNow());
         log[today] ||= { completedTaskIds: [], total: 0, planned: 0 };
-        log[today].planned = Math.max(Number(log[today].planned)||0, allSavedTasks().length);
-        log[today].total = Math.max(Number(log[today].total)||0, log[today].completedTaskIds.length);
+        const entry = log[today], eligible = eligibleTasksForDate(), eligibleIds = new Set(eligible.map(t => String(t.id)));
+        let ids = Array.isArray(entry.completedTaskIds) ? entry.completedTaskIds.map(String) : [];
+        if (completedChange) {
+            const id = String(completedChange.task.id);
+            ids = ids.filter(x => x !== id);
+            if (completedChange.completed && eligibleIds.has(id)) ids.push(id);
+        }
+        entry.completedTaskIds = [...new Set(ids.filter(x => eligibleIds.has(x) || x.startsWith("legacy-")))];
+        entry.total = entry.completedTaskIds.length;
+        entry.planned = Math.max(eligible.length, entry.total);
+        return entry;
+    }
+    function updatePlannedCount() {
+        const log = readDailyLog();
+        syncTodayLog(log);
         saveDailyLog(log);
+    }
+    // Earlier versions counted every saved task on every day. Repair past days once, using the tasks of that weekday.
+    function repairPastPlanned() {
+        const flag = `todoDaily_plannedFix_v1_${email}`;
+        try { if (localStorage.getItem(flag)) return; } catch {}
+        const log = readDailyLog(), today = dateKey(appNow());
+        const dailyCount = readTaskArray(dailyStorageKey).filter(t => !t.oneDay).length;
+        Object.keys(log).forEach(day => {
+            if (day === today) return;
+            const id = dayKeys[(new Date(`${day}T12:00:00`).getDay() + 6) % 7];
+            const estimate = dailyCount + readTaskArray(`${weekTasksKey}_${id}`).length;
+            const entry = log[day], done = Math.max(Number(entry.total) || 0, entry.completedTaskIds.length);
+            if ((Number(entry.planned) || 0) > estimate) entry.planned = Math.max(estimate, done);
+        });
+        saveDailyLog(log);
+        try { localStorage.setItem(flag, "1"); } catch {}
     }
     // Completed Count: the log mirrors current ticks and never becomes negative.
     function recordDailyCompletion(task, completed) {
-        const log = readDailyLog(); const today = dateKey(appNow());
-        log[today] ||= { completedTaskIds: [], total: 0, planned: 0 };
-        const entry = log[today]; entry.completedTaskIds ||= [];
-        const id = String(task.id);
-        if (completed && !entry.completedTaskIds.includes(id)) entry.completedTaskIds.push(id);
-        if (!completed) entry.completedTaskIds = entry.completedTaskIds.filter(existing => existing !== id);
-        entry.total = Math.max(0, entry.completedTaskIds.length);
-        entry.planned = Math.max(Number(entry.planned)||0, allSavedTasks().length, entry.total);
+        const log = readDailyLog();
+        syncTodayLog(log, { task, completed });
         saveDailyLog(log);
     }
     function countForDay(entry) { return Math.max(0, Number(entry?.total)||0); }
@@ -1803,6 +1832,7 @@ function initializeDashboard(initialAccount) {
     buildChatUI();
     renderTasks();
     if (resetHappened) showToast(`New day, ${username}! Your tasks are fresh again. Let's go! 💪`, "💪", 4500);
+    repairPastPlanned();
     setInterval(() => { todayId = ['sun','mon','tue','wed','thu','fri','sat'][appNow().getDay()]; renderTaskViewSelectors(); const rolled = rolloverDaily(); if (rolled && selectedView === 'daily') { loadTasks(); renderTasks(); showToast(`New day, ${username}! Your tasks are fresh again. Let's go! 💪`, "💪", 4500); } else if (selectedView !== 'daily') resetForNewDay(true); resetWeekdayTasksForToday(); }, 30000);
     setInterval(checkTaskTimers, 1000);
     // Notification permission banner (must be tapped by the user), birthday greeting, today's reminders.
