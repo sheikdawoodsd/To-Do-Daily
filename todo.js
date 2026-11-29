@@ -1123,7 +1123,7 @@ function initializeDashboard(initialAccount) {
     // "first position", "move it to the top", "move milk to 2nd position"
     function parseMoveCommand(text) {
         const t = text.trim().replace(/[.!]+$/, "");
-        let m = t.match(new RegExp("^(?:please\\s+)?(?:(?:put|move|make|add|place|set|change)\\s+(?:it|that|this|the task)?\\s*)?(?:at|in|to|as|on)?\\s*(?:the\\s+)?" + POS_TOKEN + "(?:\\s+(?:position|place|spot))?$", "i"));
+        let m = t.match(new RegExp("^(?:please\\s+)?(?:(?:put|move|make|add|place|set|change|changes|shift|send)\\s+(?:it|that|this|the task)?\\s*)?(?:at|in|to|as|on)?\\s*(?:the\\s+)?" + POS_TOKEN + "(?:\\s+(?:position|place|spot))?$", "i"));
         if (m && lastAdded) return { text: lastAdded.text, list: lastAdded.list, position: positionFrom(m[1]) };
         m = t.match(/^(?:please\s+)?(?:at|in|to|as)?\s*position\s+(\d+)$/i);
         if (m && lastAdded) return { text: lastAdded.text, list: lastAdded.list, position: positionFrom(m[1]) };
@@ -1266,41 +1266,62 @@ function initializeDashboard(initialAccount) {
         if (networkIssue) return "Sorry, my connection dropped for a moment 🙏 Please send that again.";
         return `I'm here to help you with your tasks and plans, ${username}! 😊 Try saying “add task read a book in daily progress”, “add task call mom to today's plan”, or ask me what time it is.`;
     }
+    let pendingAdd = null;
+    const LIST_WORDS = "daily progress|today'?s plan|plan for today|my plan for today|my plan|daily task|daily|week ?days?|weekend";
+    function listFromWord(w) { w = String(w || "").toLowerCase(); return !w ? null : /plan|daily task/.test(w) ? "today" : w.startsWith("daily") ? "daily" : w.startsWith("weekend") ? "weekend" : "weekdays"; }
+    // A message is only taken as the answer to "why didn't you finish?" if it is not a command or a question.
+    function looksLikeReason(text) {
+        const t = text.trim();
+        return !(/\?\s*$/.test(t) || /^(?:please\s+)?(?:add|create|put|move|change|changes|shift|remove|delete|tick|complete|set|show|tell|what|who|when|where|how|which|why|can you|could you|will you|do you|are you|hi|hello|hey)\b/i.test(t));
+    }
+    function reasonReply(active, text) {
+        const weak = /\b(forgot|forget|forgotten|lazy|laziness|didn'?t feel|no mood|bored|skipped|did not want|didn'?t want)\b/i.test(text);
+        return weak
+            ? `Thanks for being honest, ${username}. 😊 Try not to let “${active.text}” slip next time, because your daily progress can break. A small tip: set a time on the task so I can remind you. Thank you for your reply.`
+            : `I understand, ${username}. Thanks for telling me. 😊 Things like that happen. Let's try to fit “${active.text}” in next time so your daily progress stays strong. Thank you for your reply.`;
+    }
     async function handleUserReply(text) {
         if (chatBusy) return;
         addChatMessage("user", text);
         const active = activeMissed();
-        const move = !active && parseMoveCommand(text);
+        if (/^(?:cancel|never mind|nevermind|forget it|stop)\b/i.test(text.trim()) && pendingAdd) { pendingAdd = null; addChatMessage("bot", "No problem, cancelled. 😊"); return; }
+        const move = parseMoveCommand(text);
         if (move && move.position !== null) {
+            pendingAdd = null;
             const notes = applyChatActions([{ type: "move_task", text: move.text, list: move.list, position: move.position }]);
             addChatMessage("bot", notes.length ? `Done! 🎉\n${notes.map(n => "✓ " + n).join("\n")}` : "I couldn't move that. Please try again.");
             return;
         }
-        const cmd = parseAddCommand(text);
-        if (cmd && !active) {
+        // "add a task" with nothing else: ask what task
+        const bare = text.trim().match(new RegExp("^(?:please\\s+)?(?:add|create)\\s+(?:a\\s+|new\\s+|the\\s+|one\\s+|this\\s+)*tasks?(?:\\s+(?:to|in|into|under|on)\\s+(?:the\\s+)?(" + LIST_WORDS + "))?\\s*[.!?]*$", "i"));
+        if (bare) {
+            pendingAdd = { list: listFromWord(bare[1]) };
+            addChatMessage("bot", pendingAdd.list ? `Sure! 😊 What task should I add to ${LIST_LABELS[pendingAdd.list] || "Today's plan"}?` : "Sure! 😊 What task should I add?");
+            return;
+        }
+        let cmd = parseAddCommand(text);
+        if (!cmd && pendingAdd && !/\?\s*$/.test(text.trim())) {
+            const asTask = parseAddCommand(`add task ${text.trim()}`);
+            if (asTask) cmd = { ...asTask, list: asTask.list || pendingAdd.list };
+        }
+        if (cmd) {
+            pendingAdd = null;
             if (cmd.list) {
                 const notes = applyChatActions([{ type: "add_task", text: cmd.text, list: cmd.list, position: cmd.position }]);
-                addChatMessage("bot", notes.length ? `Done! 🎉\n${notes.map(n => "✓ " + n).join("\n")}` : "I couldn't add that. Please try again.");
+                addChatMessage("bot", notes.length ? `Done! 🎉\n${notes.map(n => "✓ " + n).join("\n")}\nTip: you can say “first position” to move it up.` : "I couldn't add that. Please try again.");
             } else askWhereToAdd(cmd.text, undefined, cmd.position);
             return;
         }
+        pendingAdd = null;
         chatBusy = true; chatTyping = true; refreshChat();
         const result = await askAssistant(active);
         chatBusy = false; chatTyping = false;
-        if (!result) {
-            if (active) {
+        if (!result || result.notConfigured) {
+            if (active && looksLikeReason(text)) {
                 recordReason(active, text);
-                addChatMessage("bot", `Thanks for the reason, ${username}. Please don't skip a task like “${active.text}” again, because your daily progress can break. Thank you for your reply.`);
+                addChatMessage("bot", reasonReply(active, text));
                 askNextMissed();
-            } else addChatMessage("bot", localBrain(text, true));
-            return;
-        }
-        if (result.notConfigured) {
-            if (active) {
-                recordReason(active, text);
-                addChatMessage("bot", `Thanks for sharing that, ${username}. Please try not to skip “${active.text}”, because your daily progress can break. Thank you for your reply.`);
-                askNextMissed();
-            } else addChatMessage("bot", localBrain(text));
+            } else addChatMessage("bot", localBrain(text, !result));
             return;
         }
         const notes = applyChatActions(result.actions);
@@ -1391,9 +1412,10 @@ function initializeDashboard(initialAccount) {
             if (recognition) { try { recognition.stop(); } catch { try { recognition.abort(); } catch {} recognition = null; mic.classList.remove("listening"); } return; }
             if (!Recognition) { addChatMessage("bot", "Voice input isn't supported in this browser. You can use the microphone on your keyboard, or open the app in Chrome or Safari."); return; }
             let failed = "";
+            const base = chatUi.input.value.trim();
             const rec = new Recognition();
             rec.lang = voiceLang; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
-            rec.onresult = event => { let heard = ""; for (let i = 0; i < event.results.length; i++) heard += event.results[i][0].transcript; chatUi.input.value = heard; };
+            rec.onresult = event => { let heard = ""; for (let i = 0; i < event.results.length; i++) heard += event.results[i][0].transcript; chatUi.input.value = (base ? base + " " : "") + heard.trim(); };
             rec.onerror = event => { failed = event.error || "error"; };
             rec.onnomatch = () => { failed = failed || "no-speech"; };
             rec.onend = () => {
@@ -1404,7 +1426,7 @@ function initializeDashboard(initialAccount) {
                 chatUi.input.value = heard;
                 chatUi.input.focus({ preventScroll: true });
             };
-            try { recognition = rec; rec.start(); mic.classList.add("listening"); mic.setAttribute("aria-pressed", "true"); chatUi.input.value = ""; }
+            try { recognition = rec; rec.start(); mic.classList.add("listening"); mic.setAttribute("aria-pressed", "true"); }
             catch { recognition = null; }
         });
     }
@@ -1428,9 +1450,11 @@ function initializeDashboard(initialAccount) {
         const maxButton = chatPanel.querySelector("#chatMax");
         maxButton.addEventListener("click", () => {
             const on = chatPanel.classList.toggle("maximized");
-            maxButton.setAttribute("aria-pressed", String(on)); maxButton.setAttribute("aria-label", on ? "Restore chat size" : "Maximize chat");
+            maxButton.setAttribute("aria-pressed", String(on)); maxButton.setAttribute("aria-label", on ? "Minimize chat" : "Maximize chat");
+            maxButton.innerHTML = on ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>' : '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
             fitChatToViewport();
         });
+        document.addEventListener("keydown", event => { if (event.key === "Escape" && !chatPanel.hidden) closeChat(); });
         if (window.visualViewport) { window.visualViewport.addEventListener("resize", fitChatToViewport); window.visualViewport.addEventListener("scroll", fitChatToViewport); }
         setupVoice(chatPanel.querySelector("#chatMic"), document.createElement("button"));
         chatPanel.querySelector(".chat-close").addEventListener("click", closeChat);
@@ -1508,13 +1532,14 @@ function initializeDashboard(initialAccount) {
     function notifyBrowser(title, body, tag) {
         if (!("Notification" in window) || Notification.permission !== "granted") return;
         const icon = themedNotificationIcon();
-        const options = { body, icon, badge: icon, tag: tag || "todo-daily", renotify: true, data: { url: "todo.html" } };
+        const options = { body, icon, badge: icon, tag: tag || "todo-daily", renotify: true, silent: false, vibrate: [300, 150, 300, 150, 600], data: { url: "todo.html" } };
         const fallback = () => { try { new Notification(title, options); } catch {} };
         if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
             navigator.serviceWorker.getRegistration().then(reg => { if (reg && reg.showNotification) reg.showNotification(title, options).catch(fallback); else fallback(); }).catch(fallback);
         } else fallback();
     }
     function alertBeep() {
+        try { if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 600]); } catch {}
         try { const Ctx=window.AudioContext||window.webkitAudioContext; if(!Ctx)return; const ctx=new Ctx(); const osc=ctx.createOscillator(); const gain=ctx.createGain(); osc.type="sine"; osc.frequency.value=880; gain.gain.value=.08; osc.connect(gain); gain.connect(ctx.destination); osc.start(); osc.stop(ctx.currentTime+.24); osc.onended=()=>ctx.close(); } catch {}
     }
     function showTimedAlert(title, description, actions) {
