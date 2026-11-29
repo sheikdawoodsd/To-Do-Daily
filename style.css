@@ -1439,10 +1439,6 @@ body, .auth-page, .verify-page, .profile-page, .setup-page, .dashboard-page, .ac
 .chat-choice.picked { opacity: 1; background: var(--accent); color: #fff; }
 @media (prefers-reduced-motion: reduce) { .chat-mic.listening { animation: none; } }
 
-/* Daily Task: calm, not highlighted */
-.daily-task-toggle { border: 1px solid var(--border); background: var(--surface); box-shadow: none; letter-spacing: .08em; }
-.daily-task-toggle:hover, .daily-task-toggle:focus-visible { border-color: color-mix(in srgb, var(--accent) 25%, var(--border)); box-shadow: none; }
-.daily-task-caret { background: var(--surface-2); color: var(--accent); }
 .plan-task-list { margin-top: 10px; }
 .plan-task-list:empty { display: none; }
 
@@ -1481,3 +1477,20 @@ body, .auth-page, .verify-page, .profile-page, .setup-page, .dashboard-page, .ac
 .chat-popup-close { flex: none; border: 0; background: transparent; color: var(--muted); font-size: 14px; cursor: pointer; padding: 0 6px; }
 @keyframes chat-popup-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .chat-popup { animation: none; } }
+
+/* Typed time boxes */
+.time-num { width: 100%; min-width: 0; text-align: center; font-variant-numeric: tabular-nums; font-size: 16px; }
+.alarm-fields .time-num, .task-time-options .time-num, .time-select-row .time-num { min-height: 44px; padding: 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); color: var(--white); font-family: inherit; }
+.time-num:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent); }
+
+/* Chat: theme-coloured header buttons, taller sheet, input lifted */
+.chat-max, .chat-close { border: 1px solid var(--accent); color: var(--accent); background: transparent; }
+.chat-max svg { stroke: currentColor; }
+.chat-panel { height: 70vh; height: 70dvh; }
+.chat-form { padding-bottom: calc(26px + env(safe-area-inset-bottom)); }
+
+/* Mic: black with white icon; purple + white while listening */
+.chat-mic, .chat-mic:hover, .chat-mic:focus, .chat-mic:active, .chat-mic:focus-visible { background: #000; color: #fff; border: 1px solid #3a3a3a; outline: none; }
+.chat-mic.listening, .chat-mic.listening:hover, .chat-mic.listening:focus, .chat-mic.listening:active { background: linear-gradient(135deg, #7c3aed 0%, #a78bfa 65%, #ede9fe 130%); color: #fff; border-color: #c4b5fd; animation: chat-mic-purple 1.1s ease-in-out infinite; }
+@keyframes chat-mic-purple { 0%,100% { box-shadow: 0 0 0 0 rgba(139,92,246,.55); } 50% { box-shadow: 0 0 0 10px rgba(139,92,246,0); } }
+@media (prefers-reduced-motion: reduce) { .chat-mic.listening { animation: none; } }

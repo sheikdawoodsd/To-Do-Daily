@@ -278,7 +278,7 @@
                 <form id="reminderForm" novalidate>
                     <label for="reminderTitleInput">Reminder title or task</label><input id="reminderTitleInput" type="text" maxlength="160" required placeholder="What should you remember?">
                     <label for="reminderDateInput">Date</label><input id="reminderDateInput" type="date" required>
-                    <div class="time-select-row"><label>Hour<select id="reminderHour" aria-label="Reminder hour"></select></label><label>Minute<select id="reminderMinute" aria-label="Reminder minute"></select></label><label>AM/PM<select id="reminderAmPm" aria-label="Reminder AM or PM"><option>AM</option><option>PM</option></select></label></div>
+                    <div class="time-select-row"><label>Hour<input id="reminderHour" class="time-num" data-time="hour" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" aria-label="Reminder hour"></label><label>Minute<input id="reminderMinute" class="time-num" data-time="minute" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" aria-label="Reminder minute"></label><label>AM/PM<select id="reminderAmPm" aria-label="Reminder AM or PM"><option>AM</option><option>PM</option></select></label></div>
                     <p class="field-error" id="reminderError" role="alert"></p><div class="inline-actions"><button class="btn btn-primary btn-small" type="submit">Save reminder</button><button class="btn btn-outline btn-small" id="cancelReminderEdit" type="button">Cancel</button></div>
                 </form>
             </div>

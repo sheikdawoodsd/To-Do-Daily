@@ -93,7 +93,7 @@ function initializeDashboard(initialAccount) {
             <button class="btn btn-outline task-time-toggle" id="taskTimeToggle" type="button" aria-expanded="false">${ALARM_SVG} Set time</button>
             <button class="btn btn-primary add-task-btn" type="submit">＋ Add Task</button>
         </form>
-        <div class="task-time-options" id="taskTimeOptions" hidden><label><span>Hour</span><select id="taskHour" aria-label="Task reminder hour"></select></label><label><span>Minute</span><select id="taskMinute" aria-label="Task reminder minute"></select></label><label><span>AM/PM</span><select id="taskAmPm" aria-label="Task reminder AM or PM"><option>AM</option><option>PM</option></select></label><small id="taskTomorrowNote" class="panel-subtitle"></small></div>
+        <div class="task-time-options" id="taskTimeOptions" hidden><label><span>Hour</span><input id="taskHour" class="time-num" data-time="hour" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" aria-label="Task reminder hour"></label><label><span>Minute</span><input id="taskMinute" class="time-num" data-time="minute" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" aria-label="Task reminder minute"></label><label><span>AM/PM</span><select id="taskAmPm" aria-label="Task reminder AM or PM"><option>AM</option><option>PM</option></select></label><small id="taskTomorrowNote" class="panel-subtitle"></small></div>
         <p id="taskError" class="field-error" role="alert"></p>`;
     const panel = document.querySelector(".task-panel");
     const taskListElement = $("taskList");
@@ -997,6 +997,8 @@ function initializeDashboard(initialAccount) {
         filter = "all";
         renderTasks();
         taskInput.value = "";
+        $("taskTimeOptions").hidden = true; $("taskTimeToggle").setAttribute("aria-expanded", "false");
+        fillTimeSelects("taskHour", "taskMinute", true);
         taskInput.focus();
     });
     taskInput.addEventListener("input", () => { taskError.textContent = ""; });
@@ -1102,6 +1104,9 @@ function initializeDashboard(initialAccount) {
     // English commands like "add this task drink 5 liters of water in daily progress"
     function parseAddCommand(text) {
         const m = text.trim().match(/^(?:please\s+)?(?:add|create|put)\s+(?:this\s+|a\s+|new\s+|the\s+)*(?:task\s*)?[:\-,]?\s*(.+)$/i);
+        const LISTP = "daily progress|today'?s plan|plan for today|my plan for today|my plan|daily task|daily|week ?days?|weekend";
+        const mid = text.trim().match(new RegExp("^(?:please\\s+)?(?:add|create|put)\\s+(?:this\\s+|the\\s+|a\\s+|new\\s+)*(?:tasks?\\s+)?(?:to|in|into|under|on)\\s+(?:the\\s+)?(" + LISTP + ")\\s*[,:\\-]?\\s*(?:(?:that|saying|called|named)\\s+)?(?:i\\s+(?:want|need|have|should|must|wanna|am going)\\s+to\\s+|to\\s+)?(.+)$", "i"));
+        if (mid) return parseAddCommand(`add task ${mid[2].trim()} in ${mid[1]}`);
         if (!m) return null;
         let body = m[1].trim().replace(/[.!]+$/, ""), list = null, position = null;
         for (let pass = 0; pass < 3; pass++) {
@@ -1353,7 +1358,7 @@ function initializeDashboard(initialAccount) {
         const gap = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
         if (gap > 0) {
             panelEl.style.bottom = gap + "px";
-            panelEl.style.height = Math.round(panelEl.classList.contains("maximized") ? vv.height : Math.min(window.innerHeight * 0.5, vv.height)) + "px";
+            panelEl.style.height = Math.round(panelEl.classList.contains("maximized") ? vv.height : Math.min(window.innerHeight * 0.7, vv.height)) + "px";
         }
     }
     function openChat() {
@@ -1378,7 +1383,7 @@ function initializeDashboard(initialAccount) {
     function setupVoice(mic, langButton) {
         const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
         const langKey = `todoDaily_voiceLang_${email}`;
-        let voiceLang = localStorage.getItem(langKey) === "ta-IN" ? "ta-IN" : "en-IN", recognition = null;
+        let voiceLang = "en-IN", recognition = null;
         const paint = () => { langButton.textContent = voiceLang === "ta-IN" ? "தமிழ்" : "EN"; };
         paint();
         langButton.addEventListener("click", () => { voiceLang = voiceLang === "ta-IN" ? "en-IN" : "ta-IN"; try { localStorage.setItem(langKey, voiceLang); } catch {} paint(); if (recognition) recognition.stop(); });
@@ -1411,7 +1416,7 @@ function initializeDashboard(initialAccount) {
         const chatPanel = document.createElement("section");
         chatPanel.id = "chatPanel"; chatPanel.className = "chat-panel"; chatPanel.hidden = true;
         chatPanel.setAttribute("role", "dialog"); chatPanel.setAttribute("aria-label", "Daily coach chat");
-        chatPanel.innerHTML = `<header class="chat-header"><button type="button" class="icon-button chat-max" id="chatMax" aria-label="Maximize chat" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button><div><strong>Daily Coach</strong><small>Checks in on tasks you miss</small></div><button type="button" class="icon-button chat-close" aria-label="Close chat">×</button></header><div class="chat-log" id="chatLog" aria-live="polite"></div><form class="chat-form" id="chatForm" novalidate><input id="chatInput" type="text" maxlength="500" placeholder="Type a message…" autocomplete="off" aria-label="Message Daily Coach"><button class="chat-lang" id="chatLang" type="button" aria-label="Voice language">EN</button><button class="chat-mic" id="chatMic" type="button" aria-label="Speak your message"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button class="chat-send" type="submit" aria-label="Send">➤</button></form>`;
+        chatPanel.innerHTML = `<header class="chat-header"><button type="button" class="icon-button chat-max" id="chatMax" aria-label="Maximize chat" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button><div><strong>Daily Coach</strong><small>Checks in on tasks you miss</small></div><button type="button" class="icon-button chat-close" aria-label="Close chat">×</button></header><div class="chat-log" id="chatLog" aria-live="polite"></div><form class="chat-form" id="chatForm" novalidate><input id="chatInput" type="text" maxlength="500" placeholder="Type a message…" autocomplete="off" aria-label="Message Daily Coach"><button class="chat-mic" id="chatMic" type="button" aria-label="Speak your message"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button class="chat-send" type="submit" aria-label="Send">➤</button></form>`;
         const popup = document.createElement("div");
         popup.className = "chat-popup"; popup.hidden = true; popup.setAttribute("role", "status");
         popup.innerHTML = '<button type="button" class="chat-popup-open"><span class="chat-popup-text"></span></button><button type="button" class="chat-popup-close" aria-label="Dismiss">✕</button>';
@@ -1427,7 +1432,7 @@ function initializeDashboard(initialAccount) {
             fitChatToViewport();
         });
         if (window.visualViewport) { window.visualViewport.addEventListener("resize", fitChatToViewport); window.visualViewport.addEventListener("scroll", fitChatToViewport); }
-        setupVoice(chatPanel.querySelector("#chatMic"), chatPanel.querySelector("#chatLang"));
+        setupVoice(chatPanel.querySelector("#chatMic"), document.createElement("button"));
         chatPanel.querySelector(".chat-close").addEventListener("click", closeChat);
         chatPanel.querySelector("#chatForm").addEventListener("submit", event => {
             event.preventDefault();
@@ -1453,14 +1458,35 @@ function initializeDashboard(initialAccount) {
     // Task Timer: optional local-time notification for a task.
     function fillTimeSelects(hourId, minuteId, defaultNextHour = false) {
         const hour = $(hourId), minute = $(minuteId); if (!hour || !minute) return;
-        hour.replaceChildren(); minute.replaceChildren();
-        for (let i=1;i<=12;i++) { const option=document.createElement("option"); option.value=String(i); option.textContent=String(i); hour.appendChild(option); }
-        for (let i=0;i<60;i++) { const option=document.createElement("option"); option.value=String(i).padStart(2,"0"); option.textContent=String(i).padStart(2,"0"); minute.appendChild(option); }
-        if (defaultNextHour) { const next = new Date(); next.setHours(next.getHours()+1,0,0,0); let h=next.getHours()%12; if(!h)h=12; hour.value=String(h); minute.value="00"; $("taskAmPm").value=next.getHours()>=12?"PM":"AM"; }
+        const base = new Date(); if (defaultNextHour) base.setHours(base.getHours() + 1, 0, 0, 0);
+        let h = base.getHours() % 12; if (!h) h = 12;
+        hour.value = String(h); minute.value = defaultNextHour ? "00" : String(base.getMinutes()).padStart(2, "0");
+        if (defaultNextHour && $("taskAmPm")) $("taskAmPm").value = base.getHours() >= 12 ? "PM" : "AM";
     }
+    // Typed time boxes: number keypad, auto-jump hour -> minute, always a valid value.
+    function normalizeTimeInput(input) {
+        const kind = input.dataset.time; let n = parseInt(String(input.value).replace(/\D/g, ""), 10);
+        if (!Number.isFinite(n)) n = kind === "hour" ? 12 : 0;
+        n = kind === "hour" ? Math.min(12, Math.max(1, n)) : Math.min(59, Math.max(0, n));
+        input.value = kind === "hour" ? String(n) : String(n).padStart(2, "0");
+    }
+    document.addEventListener("focusin", event => { const el = event.target; if (el.classList && el.classList.contains("time-num") && !el.dataset.jumped) { try { el.select(); } catch {} setTimeout(() => { try { if (document.activeElement === el && !el.dataset.jumped) el.select(); } catch {} }, 0); } });
+    ["click", "mouseup", "touchend"].forEach(type => document.addEventListener(type, event => { const el = event.target; if (el.classList && el.classList.contains("time-num")) setTimeout(() => { try { if (document.activeElement === el) el.select(); } catch {} }, 0); }));
+    document.addEventListener("input", event => {
+        const el = event.target; if (!el.classList || !el.classList.contains("time-num")) return;
+        el.value = el.value.replace(/\D/g, "");
+        if (el.value.length > 2) el.value = /^\d$/.test(event.data || "") ? event.data : el.value.slice(-1);
+        // Typing over an old value ("7" then "7"): keep the digit just typed.
+        if (el.value.length === 2 && Number(el.value) > (el.dataset.time === "hour" ? 12 : 59)) el.value = /^\d$/.test(event.data || "") ? event.data : el.value.slice(1);
+        if (el.dataset.time === "hour" && el.value && (el.value.length === 2 || Number(el.value) > 1)) {
+            const minute = el.closest("div, section, form")?.querySelector('.time-num[data-time="minute"]') || document.getElementById(el.id.replace("Hour", "Minute"));
+            normalizeTimeInput(el); if (minute) { minute.dataset.jumped = "1"; minute.focus(); try { minute.select(); } catch {} setTimeout(() => { delete minute.dataset.jumped; }, 120); }
+        }
+    });
+    document.addEventListener("focusout", event => { const el = event.target; if (el.classList && el.classList.contains("time-num")) normalizeTimeInput(el); });
     fillTimeSelects("taskHour","taskMinute",true);
     $("taskTimeToggle").addEventListener("click", () => { const show=$("taskTimeOptions").hidden; $("taskTimeOptions").hidden=!show; $("taskTimeToggle").setAttribute("aria-expanded",String(show)); });
-    function selectedTimeParts(hourId, minuteId, ampmId) { let h=Number($(hourId).value)%12; if($(ampmId).value==="PM")h+=12; return {hours:h,minutes:Number($(minuteId).value)}; }
+    function selectedTimeParts(hourId, minuteId, ampmId) { normalizeTimeInput($(hourId)); normalizeTimeInput($(minuteId)); let h=Number($(hourId).value)%12; if($(ampmId).value==="PM")h+=12; return {hours:h,minutes:Number($(minuteId).value)}; }
     function timeLabel(date) { return date.toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit",hour12:true}); }
     function getTaskSchedule() {
         const parts=selectedTimeParts("taskHour","taskMinute","taskAmPm"); const now=new Date();
@@ -1519,8 +1545,8 @@ function initializeDashboard(initialAccount) {
     function ringAlarmSound(){stopAlarmSound();try{const Ctx=window.AudioContext||window.webkitAudioContext;if(!Ctx)return;if(!alarmAudioContext)alarmAudioContext=new Ctx();const ctx=alarmAudioContext;ctx.resume?.().catch(()=>{});const beep=()=>{if(!alarmAudioContext)return;const osc=ctx.createOscillator(),gain=ctx.createGain();osc.type='sine';osc.frequency.value=880;gain.gain.value=.16;osc.connect(gain);gain.connect(ctx.destination);osc.start();osc.stop(ctx.currentTime+.38);alarmOscillators.push(osc);};beep();alarmPulse=setInterval(beep,650);alarmSafetyTimer=setTimeout(()=>{if(activeAlarmTaskId)stopAlarmSound();},60000);}catch{}}
     function showAlarmModal(task, missed=false){activeAlarmTaskId=task.id;const overlay=$('taskAlarmModal');overlay.hidden=false;$('taskAlarmTitle').textContent=missed?`Missed alarm: ${task.text}`:`Time for: ${task.text}, ${username}!`;$('taskAlarmDescription').textContent=missed?'This alarm time passed while TO DO Daily was closed.':'Your task alarm is ringing.';ringAlarmSound();notifyBrowser('TO DO Daily alarm',`Time for: ${task.text}, ${username}!`);requestAnimationFrame(()=>$('taskAlarmStop').focus());}
     function closeAlarmModal(action){const task=tasks.find(t=>t.id===activeAlarmTaskId);stopAlarmSound();$('taskAlarmModal').hidden=true;activeAlarmTaskId=null;if(!task)return;if(action==='snooze'){task.alarmSnoozeUntil=Date.now()+5*60*1000;task.alarmSnoozeDate=dateKey(new Date());if(task.alarm)task.alarm.lastFiredDate=dateKey(new Date());}else if(action==='done'){if(!task.completed)toggleTask(task.id);}else if(action==='stop'){task.alarmStoppedDate=dateKey(new Date());}if(task.alarm&&!task.alarm.repeatDaily&&action!=='snooze')delete task.alarm;saveTasks();renderTasks();}
-    function openAlarmEditor(taskId){const task=tasks.find(t=>t.id===taskId);if(!task)return;const modal=$('taskAlarmEditModal');modal.hidden=false;modal.dataset.taskId=taskId;const a=task.alarm;let h=a?Number(a.hour):((new Date().getHours()+1)%24),m=a?Number(a.minute):0;const hour=((h%12)||12);$('alarmHour').value=String(hour);$('alarmMinute').value=String(m).padStart(2,'0');$('alarmAmPm').value=h>=12?'PM':'AM';$('alarmRepeatDaily').checked=a?a.repeatDaily!==false:true;requestAnimationFrame(()=>$('alarmHour').focus());}
-    function initializeTaskAlarms(){let modal=$('taskAlarmEditModal');if(!modal){modal=document.createElement('div');modal.id='taskAlarmEditModal';modal.className='modal-overlay';modal.hidden=true;modal.innerHTML=`<section class="confirm-modal" role="dialog" aria-modal="true" aria-label="Set task alarm" tabindex="-1"><h2>Task alarm</h2><div class="alarm-fields"><label>Hour<select id="alarmHour">${Array.from({length:12},(_,i)=>`<option>${i+1}</option>`).join('')}</select></label><label>Minute<select id="alarmMinute">${Array.from({length:60},(_,i)=>`<option value="${String(i).padStart(2,'0')}">${String(i).padStart(2,'0')}</option>`).join('')}</select></label><label>AM/PM<select id="alarmAmPm"><option>AM</option><option>PM</option></select></label></div><label class="alarm-repeat"><input id="alarmRepeatDaily" type="checkbox" checked> Repeat every day</label><div class="modal-actions"><button type="button" class="btn btn-primary" id="saveTaskAlarm">Save</button><button type="button" class="btn btn-outline" id="removeTaskAlarm">Remove alarm</button><button type="button" class="btn btn-outline" id="cancelTaskAlarm">Cancel</button></div></section>`;document.body.appendChild(modal);modal.addEventListener('click',e=>{if(e.target===modal)modal.hidden=true;});$('cancelTaskAlarm').addEventListener('click',()=>modal.hidden=true);$('saveTaskAlarm').addEventListener('click',()=>{try{const Ctx=window.AudioContext||window.webkitAudioContext;if(Ctx){if(!alarmAudioContext)alarmAudioContext=new Ctx();alarmAudioContext.resume?.().catch(()=>{});}}catch{}const task=tasks.find(t=>t.id===modal.dataset.taskId);if(!task)return;let hour=Number($('alarmHour').value)%12;if($('alarmAmPm').value==='PM')hour+=12;task.alarm={hour,minute:Number($('alarmMinute').value),repeatDaily:$('alarmRepeatDaily').checked,lastFiredDate:'',missedDate:'',createdAt:Date.now()};delete task.alarmSnoozeUntil;delete task.alarmStoppedDate;saveTasks();modal.hidden=true;renderTasks();});$('removeTaskAlarm').addEventListener('click',()=>{const task=tasks.find(t=>t.id===modal.dataset.taskId);if(task){delete task.alarm;delete task.alarmSnoozeUntil;saveTasks();renderTasks();}modal.hidden=true;});}}
+    function openAlarmEditor(taskId){const task=tasks.find(t=>t.id===taskId);if(!task)return;const modal=$('taskAlarmEditModal');modal.hidden=false;modal.dataset.taskId=taskId;const a=task.alarm;const sd=!a&&Number.isFinite(Number(task.scheduledAt))?new Date(Number(task.scheduledAt)):null;let h=a?Number(a.hour):(sd?sd.getHours():((new Date().getHours()+1)%24)),m=a?Number(a.minute):(sd?sd.getMinutes():0);const hour=((h%12)||12);$('alarmHour').value=String(hour);$('alarmMinute').value=String(m).padStart(2,'0');$('alarmAmPm').value=h>=12?'PM':'AM';$('alarmRepeatDaily').checked=sd?false:(a?a.repeatDaily!==false:true);requestAnimationFrame(()=>$('alarmHour').focus());}
+    function initializeTaskAlarms(){let modal=$('taskAlarmEditModal');if(!modal){modal=document.createElement('div');modal.id='taskAlarmEditModal';modal.className='modal-overlay';modal.hidden=true;modal.innerHTML=`<section class="confirm-modal" role="dialog" aria-modal="true" aria-label="Set task alarm" tabindex="-1"><h2>Task alarm</h2><div class="alarm-fields"><label>Hour<input id="alarmHour" class="time-num" data-time="hour" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" aria-label="Alarm hour"></label><label>Minute<input id="alarmMinute" class="time-num" data-time="minute" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" aria-label="Alarm minute"></label><label>AM/PM<select id="alarmAmPm"><option>AM</option><option>PM</option></select></label></div><label class="alarm-repeat"><input id="alarmRepeatDaily" type="checkbox" checked> Repeat every day</label><div class="modal-actions"><button type="button" class="btn btn-primary" id="saveTaskAlarm">Save</button><button type="button" class="btn btn-outline" id="removeTaskAlarm">Remove alarm</button><button type="button" class="btn btn-outline" id="cancelTaskAlarm">Cancel</button></div></section>`;document.body.appendChild(modal);modal.addEventListener('click',e=>{if(e.target===modal)modal.hidden=true;});$('cancelTaskAlarm').addEventListener('click',()=>modal.hidden=true);$('saveTaskAlarm').addEventListener('click',()=>{try{const Ctx=window.AudioContext||window.webkitAudioContext;if(Ctx){if(!alarmAudioContext)alarmAudioContext=new Ctx();alarmAudioContext.resume?.().catch(()=>{});}}catch{}const task=tasks.find(t=>t.id===modal.dataset.taskId);if(!task)return;normalizeTimeInput($('alarmHour'));normalizeTimeInput($('alarmMinute'));let hour=Number($('alarmHour').value)%12;if($('alarmAmPm').value==='PM')hour+=12;if(!task.alarm&&Number.isFinite(Number(task.scheduledAt))&&!$('alarmRepeatDaily').checked){const when=new Date();when.setHours(hour,Number($('alarmMinute').value),0,0);if(when.getTime()<=Date.now())when.setDate(when.getDate()+1);task.scheduledAt=when.getTime();task.timeNotified=false;delete task.snoozeUntil;saveTasks();modal.hidden=true;renderTasks();return;}delete task.scheduledAt;delete task.timeNotified;task.alarm={hour,minute:Number($('alarmMinute').value),repeatDaily:$('alarmRepeatDaily').checked,lastFiredDate:'',missedDate:'',createdAt:Date.now()};delete task.alarmSnoozeUntil;delete task.alarmStoppedDate;saveTasks();modal.hidden=true;renderTasks();});$('removeTaskAlarm').addEventListener('click',()=>{const task=tasks.find(t=>t.id===modal.dataset.taskId);if(task){delete task.alarm;delete task.alarmSnoozeUntil;delete task.scheduledAt;delete task.timeNotified;delete task.snoozeUntil;saveTasks();renderTasks();}modal.hidden=true;});}}
     function activateListForAlarm(key){
         storageKey=key;
         if(key===dailyStorageKey){selectedView='daily';}
