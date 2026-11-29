@@ -146,19 +146,34 @@ async function callAnthropic(system, messages) {
 
 async function callGemini(system, messages) {
     const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
-        body: JSON.stringify({
-            systemInstruction: { parts: [{ text: system }] },
-            contents: messages.map(m => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
-            generationConfig: { temperature: 0.6, maxOutputTokens: 700, responseMimeType: "application/json" }
-        }),
-        signal: AbortSignal.timeout(20000)
+    const key = String(process.env.GEMINI_API_KEY || "").trim();
+    const payload = JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: messages.map(m => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
+        generationConfig: { temperature: 0.6, maxOutputTokens: 1024, responseMimeType: "application/json", thinkingConfig: { thinkingBudget: 0 } }
     });
-    if (!response.ok) throw new Error(`gemini ${response.status}`);
-    const data = await response.json();
-    return (data.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("");
+    const studio = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const vertex = `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+    // Keys that start with "AQ." are Vertex AI express keys; "AIza..." keys are Google AI Studio keys. Try the likely one first.
+    const endpoints = key.startsWith("AQ.") ? [vertex, studio] : [studio, vertex];
+    let status = 0;
+    for (const url of endpoints) {
+        const response = await fetch(url, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-goog-api-key": key },
+            body: payload,
+            signal: AbortSignal.timeout(20000)
+        });
+        if (response.ok) {
+            const data = await response.json();
+            return (data.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("");
+        }
+        status = response.status;
+        let detail = ""; try { detail = (await response.text()).slice(0, 160).replace(key, "[key]"); } catch {}
+        console.error("chat: gemini endpoint failed", status, detail);
+        if (![400, 401, 403, 404].includes(status)) break;
+    }
+    throw new Error(`gemini ${status}`);
 }
 
 // Vercel AI Gateway: works with AI_GATEWAY_API_KEY, or with the project's own Vercel OIDC token when it is available.
