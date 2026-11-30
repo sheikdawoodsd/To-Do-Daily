@@ -39,3 +39,24 @@ Expected: "Sorry, that's outside my website 😊 I can only help with your tasks
 
 ## Setup (Vercel > Settings > Environment Variables)
 OLLAMA_API_KEY (sensitive), OLLAMA_MODEL (default gpt-oss:20b). GEMINI_API_KEY is kept as an automatic backup. Redeploy after changing a variable.
+
+## Weekdays and repeating (exact rules)
+- add study on Friday -> one Friday only (the coming Friday), does not repeat
+- add study every Friday / on Fridays -> repeats every Friday
+- add yoga for Monday and Friday -> only those two days, one time each
+- add reading for weekdays -> Monday to Friday, repeating
+- add walk for every day -> Daily Progress
+- add laundry for next Friday / for this Friday -> one time, Friday of next week / the coming Friday
+- add budget on Friday, not every Friday -> one Friday only
+- Saying the same task twice never makes a duplicate.
+- Move the meeting to next Wednesday / Make it a daily task / Remove the Saturday task
+
+## Your messages
+- Long-press (phone) or right-click / hold (computer) on a message you sent: Edit message, Delete message
+- Edit "add essay on monday" to "add essay on friday": the task moves, no second copy
+- Delete message: the task stays unless you choose "Delete message and task"
+
+## Missed tasks and reasons
+- Overdue one-time tasks are asked about once, in a friendly way. Completed ones are never asked.
+- Try: I took my mom to the hospital / I went out with friends / my professor gave urgent work / I just didn't feel like it
+- The bot never reschedules or deletes on its own after a reason; it only asks.

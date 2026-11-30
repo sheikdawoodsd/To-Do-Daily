@@ -301,7 +301,8 @@ function initializeDashboard(initialAccount) {
     // Tasks that belong to other days never change this day's percentage.
     function eligibleTasksForDate(date = appNow()) {
         const id = dayKeys[(date.getDay() + 6) % 7];
-        return [...readTaskArray(dailyStorageKey), ...readTaskArray(`${weekTasksKey}_${id}`)];
+        const dayKeyNow = dateKey(date);
+        return [...readTaskArray(dailyStorageKey), ...readTaskArray(`${weekTasksKey}_${id}`).filter(t => !t.onDate || t.onDate === dayKeyNow)];
     }
     function syncTodayLog(log, completedChange) {
         const today = dateKey(appNow());
@@ -915,6 +916,7 @@ function initializeDashboard(initialAccount) {
             text.className = "task-text";
             text.textContent = task.text;
             copy.appendChild(text);
+            if (task.onDate) { const once = document.createElement("small"); once.className = "task-once-badge"; once.textContent = `One time · ${niceDate(task.onDate)}`; copy.appendChild(once); }
             if (Number.isFinite(Number(task.scheduledAt))) {
                 const timerBadge = document.createElement("small"); timerBadge.className="task-time-badge"; timerBadge.innerHTML=ALARM_SVG;timerBadge.append(document.createTextNode(` ${timeLabel(new Date(Number(task.scheduledAt)))}`)); copy.appendChild(timerBadge);
                 if (Number(task.scheduledAt) > Date.now() && new Date(Number(task.scheduledAt)).toDateString() !== new Date().toDateString()) { const tomorrowNote=document.createElement("small"); tomorrowNote.className="task-reset-countdown"; tomorrowNote.textContent=`Set for tomorrow, ${timeLabel(new Date(Number(task.scheduledAt)))}`; copy.appendChild(tomorrowNote); }
@@ -1100,11 +1102,14 @@ function initializeDashboard(initialAccount) {
     function unansweredCount() { return readMissed().filter(m => m.reason === null).length; }
     function addChatMessage(role, text) {
         const list = readChat();
-        list.push({ id: makeId(), role, text, ts: Date.now() });
+        const id = makeId();
+        list.push({ id, role, text, ts: Date.now() });
         writeJson(chatKey, list.slice(-200));
         refreshChat();
+        return id;
     }
     let lastAdded = null;
+    let createdRefs = [], currentUserMsgId = null, editReplace = null;
     const POSITION_WORDS = { first: 1, "1st": 1, one: 1, top: "top", second: 2, "2nd": 2, two: 2, third: 3, "3rd": 3, three: 3, fourth: 4, "4th": 4, fifth: 5, "5th": 5, last: "bottom", bottom: "bottom", end: "bottom" };
     function positionFrom(word) {
         const w = String(word).toLowerCase();
@@ -1119,15 +1124,83 @@ function initializeDashboard(initialAccount) {
     }
     const LIST_CHOICES = [{ label: "Daily Progress", list: "daily" }, { label: "Today's plan", list: "today" }, { label: "Weekdays", list: "weekdays" }, { label: "Weekend", list: "weekend" }];
     const LIST_LABELS = { daily: "Daily Progress", weekdays: "Weekdays (Mon–Fri)", weekend: "Weekend" };
+
+    // ---- Scheduling words: weekday, every weekday, every day, one-time, this/next, tomorrow ----
+    const DAY_WORDS = { mon: "mon", monday: "mon", tue: "tue", tues: "tue", tuesday: "tue", wed: "wed", wednesday: "wed", thu: "thu", thur: "thu", thurs: "thu", thursday: "thu", fri: "fri", friday: "fri", sat: "sat", saturday: "sat", sun: "sun", sunday: "sun" };
+    const DAY_RE = "(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues|tue|wed|thurs|thur|thu|fri|sat|sun)";
+    const DLIST_RE = DAY_RE + "(?:\\s*(?:,|and|&)\\s*" + DAY_RE + ")*";
+    const dayIdFromWord = w => DAY_WORDS[String(w).toLowerCase()] || null;
+    const daysIn = s => [...new Set((String(s).toLowerCase().match(new RegExp("\\b" + DAY_RE + "\\b", "g")) || []).map(dayIdFromWord))];
+    // Reliable date maths (never done by the AI): the date of a weekday for "this", "next" or "tomorrow".
+    function resolveOnDate(dayId, week) {
+        const base = appNow(); base.setHours(12, 0, 0, 0);
+        const todayIdx = (base.getDay() + 6) % 7, target = dayIds.indexOf(dayId);
+        let add = (target - todayIdx + 7) % 7;
+        if (week === "next") add = (7 - todayIdx) + target;
+        else if (week === "tomorrow") { const t = (todayIdx + 1) % 7; add = target === t ? 1 : add; }
+        base.setDate(base.getDate() + add);
+        return dateKey(base);
+    }
+    const niceDate = key => new Date(`${key}T12:00:00`).toLocaleDateString("en-US", { weekday: "long", day: "numeric", month: "short" });
+    function parseSchedule(body) {
+        let text = " " + body + " ", once = false, recurring = false, week = null, days = [], daily = false, today = false;
+        const take = (re, fn) => { text = text.replace(re, (...m) => { fn(m); return " "; }); };
+        take(/\s(?:,\s*)?not\s+(?:every|each)\s+\w+/i, () => { once = true; });
+        take(/\s(?:,\s*)?(?:only|just once|one[\s-]?time|once)(?=[\s,.!?]|$)/i, () => { once = true; });
+        take(/\s(?:for\s+)?(?:every\s?day|each day|daily|everyday)(?=[\s,.!?]|$)/i, () => { daily = true; });
+        take(/\s(?:for\s+|on\s+)?(?:every\s+|each\s+)?week\s?days?(?=[\s,.!?]|$)/i, () => { days = ["mon", "tue", "wed", "thu", "fri"]; recurring = true; });
+        take(/\s(?:this|next)\s+weekend(?=[\s,.!?]|$)/i, m => { days = ["sat", "sun"]; week = /next/i.test(m[0]) ? "next" : "this"; });
+        take(/\s(?:for\s+|on\s+)?(?:every\s+|each\s+)?weekends?(?=[\s,.!?]|$)/i, () => { days = ["sat", "sun"]; recurring = true; });
+        take(new RegExp("\\s(?:on\\s+|for\\s+)?(?:every|each)\\s+(" + DLIST_RE + ")(?=[\\s,.!?]|$)", "i"), m => { days.push(...daysIn(m[1])); recurring = true; });
+        take(/\s(?:on\s+|for\s+)?((?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s)(?=[\s,.!?]|$)/i, m => { days.push(...daysIn(m[1].slice(0, -1))); recurring = true; });
+        take(/\s(?:,\s*)?(?:every|each)\s+week(?=[\s,.!?]|$)|\s(?:,\s*)?weekly(?=[\s,.!?]|$)/i, () => { recurring = true; });
+        take(new RegExp("\\s(?:on\\s+|for\\s+)?(this|next)\\s+(" + DAY_RE + ")(?=[\\s,.!?]|$)", "i"), m => { days.push(...daysIn(m[2])); week = m[1].toLowerCase(); });
+        take(new RegExp("\\s(?:on|for|by)\\s+(" + DLIST_RE + ")(?=[\\s,.!?]|$)", "i"), m => { days.push(...daysIn(m[1])); });
+        take(/\s(?:for\s+)?tomorrow(?=[\s,.!?]|$)/i, () => { const t = appNow(); t.setDate(t.getDate() + 1); days.push(dayIds[(t.getDay() + 6) % 7]); week = "tomorrow"; });
+        take(/\s(?:for\s+)?today(?=[\s,.!?]|$)/i, () => { today = true; });
+        take(new RegExp("\\s(" + DLIST_RE + ")\\s*$", "i"), m => { days.push(...daysIn(m[1])); });
+        days = [...new Set(days)];
+        if (!daily && !today && !days.length) return null;
+        let cleaned = text.trim().replace(/[\s,;]+$/, "").replace(/\s+(?:on|for|to|in|at|by|every|each|this|next)\s*$/i, "").replace(/\s{2,}/g, " ").trim();
+        if (!cleaned) return null;
+        if (today) return { text: cleaned, sched: { kind: "today" } };
+        if (daily) return { text: cleaned, sched: { kind: "daily" } };
+        return { text: cleaned, sched: { kind: "days", days, recurrence: recurring && !once ? "weekly" : "once", week } };
+    }
+    function scheduleToAction(sched) {
+        if (!sched) return {};
+        if (sched.kind === "daily") return { list: "daily" };
+        if (sched.kind === "today") return { list: "today" };
+        return { days: sched.days, recurrence: sched.recurrence, week: sched.week || undefined };
+    }
+    // One-time tasks that are in the past are removed at the start of a new day. Unfinished ones are asked about.
+    function purgeExpiredOneTime() {
+        const today = dateKey(appNow()); let changed = false;
+        dayIds.forEach(d => {
+            const key = `${weekTasksKey}_${d}`, list = readTaskArray(key);
+            const old = list.filter(t => t.onDate && t.onDate < today);
+            if (!old.length) return;
+            old.filter(t => !t.completed).forEach(t => queueMissed([t], t.onDate));
+            if (writeJson(key, list.filter(t => !(t.onDate && t.onDate < today)))) changed = true;
+        });
+        if (changed) { askNextMissed(); if (selectedView !== "daily") { storageKey = activeListKey(); loadTasks(); renderTasks(); } }
+    }
     function askWhereToAdd(taskText, lead, position) {
         const list = readChat();
-        list.push({ id: makeId(), role: "bot", text: lead || `Where should I add “${taskText}”?`, ts: Date.now(), choices: LIST_CHOICES, task: taskText, position: position ?? null });
+        list.push({ id: makeId(), role: "bot", text: lead || `Where should I add “${taskText}”?`, ts: Date.now(), choices: LIST_CHOICES, task: taskText, position: position ?? null, userMsgId: currentUserMsgId, replace: editReplace });
+        editReplace = null;
         writeJson(chatKey, list.slice(-200));
         refreshChat();
     }
     function chooseList(message, choice) {
         updateChatMessage(message.id, { chosen: choice.list });
+        createdRefs = [];
         const notes = applyChatActions([{ type: "add_task", text: message.task, list: choice.list, position: message.position }]);
+        if (createdRefs.length && message.userMsgId) {
+            const owner = readChat().find(m => m.id === message.userMsgId);
+            updateChatMessage(message.userMsgId, { created: [...((owner && owner.created) || []), ...createdRefs] });
+            if (message.replace && message.replace.length) removeMatch({ refs: message.replace, text: "" });
+        }
         addChatMessage("bot", notes.length ? notes.map(n => "✓ " + n).join("\n") : "I couldn't add that. Please try again.");
     }
     // English commands like "add this task drink 5 liters of water in daily progress"
@@ -1146,8 +1219,11 @@ function initializeDashboard(initialAccount) {
             break;
         }
         body = body.replace(/^(?:task\s*)/i, "").trim();
+        const parsed = parseSchedule(body);
+        let sched = null;
+        if (parsed) { body = parsed.text; sched = parsed.sched; if (sched.kind === "daily" && !list) list = "daily"; if (sched.kind === "today" && !list) list = "today"; }
         if (!body || body.length > 200) return null;
-        return { text: body, list, position };
+        return { text: body, list, position, sched: sched && sched.kind === "days" ? sched : null };
     }
     // "first position", "move it to the top", "move milk to 2nd position"
     function parseMoveCommand(text) {
@@ -1167,8 +1243,8 @@ function initializeDashboard(initialAccount) {
         if (!next) { if (state.activeId) { delete state.activeId; writeJson(chatStateKey, state); } refreshChat(); return; }
         next.asked = true; writeJson(missedKey, list);
         state.activeId = next.id; writeJson(chatStateKey, state);
-        addChatMessage("bot", `Hi ${username}, ${dayWord(next.day)} you didn't complete “${next.text}”. Why didn't you finish it? Please give me a reason.`);
-        notifyBrowser("TO DO Daily", `Why didn't you complete “${next.text}”? Tap to tell me.`, `missed-${next.id}`);
+        addChatMessage("bot", `Hey ${username}, I noticed “${next.text}” was still pending ${dayWord(next.day)}. Was something stopping you from finishing it? 🙂`);
+        notifyBrowser("TO DO Daily", `Was something stopping you from finishing “${next.text}”? Tap to tell me.`, `missed-${next.id}`);
         chatPopupDismissed = false;
     }
     let chatBusy = false, chatTyping = false, chatPopupDismissed = false;
@@ -1209,7 +1285,8 @@ function initializeDashboard(initialAccount) {
             todayPlan: planOnly.slice(0, 40).map(t => ({ text: t.text.slice(0, 120), done: t.completed })),
             weekdays: byDay(dayIds.slice(0, 5)), weekend: byDay(dayIds.slice(5)),
             scores, weekly, reminders: upcoming, missedHistory,
-            pendingCheckIn: active ? { task: active.text, when: dayWord(active.day) } : null
+            pendingCheckIn: active ? { task: active.text, when: dayWord(active.day), timesMissed: readMissed().filter(m => m.text.toLowerCase() === active.text.toLowerCase()).length } : null,
+            lastDiscussedTask: (() => { const last = readMissed().filter(m => m.reason).sort((a, b) => (b.answeredAt || 0) - (a.answeredAt || 0))[0]; return last ? { task: last.text.slice(0, 100), reason: String(last.reason).slice(0, 120), timesMissed: readMissed().filter(m => m.text.toLowerCase() === last.text.toLowerCase()).length } : null; })()
         };
     }
     async function askAssistant(active) {
@@ -1245,12 +1322,46 @@ function initializeDashboard(initialAccount) {
             list.splice(index, 0, task);
             return slot + 1;
         };
+        // Returns the position (> 0) when added, -1 when the same task already exists, 0 when saving failed.
         const addTo = (key, extra, text, position) => {
             const list = readTaskArray(key);
-            const number = place(list, { id: makeId(), text, completed: false, ...extra }, position);
-            return writeJson(key, list) ? number : 0;
+            if (list.some(t => t.text.toLowerCase() === text.toLowerCase() && !!t.oneDay === !!extra.oneDay && (t.onDate || null) === (extra.onDate || null))) return -1;
+            const task = { id: makeId(), text, completed: false, ...extra };
+            const number = place(list, task, position);
+            if (!writeJson(key, list)) return 0;
+            createdRefs.push({ key, id: task.id });
+            return number;
         };
         const completions = [];
+        const WEEK_WORDS = ["this", "next", "tomorrow"];
+        // Adds a task to the right place. A single weekday is a one-time task unless the user asked for repetition.
+        const doAdd = (action, text) => {
+            let days = Array.isArray(action.days) ? [...new Set(action.days.filter(d => dayIds.includes(d)))] : [];
+            const list = action.list;
+            if (list === "today") { const n = addTo(dailyStorageKey, { oneDay: true, day: dateKey(appNow()) }, text, action.position); if (n > 0) { changed = true; notes.push(`Added “${text}” to your plan for today.`); } else if (n === -1) notes.push(`“${text}” is already in your plan for today.`); return; }
+            if (!days.length && list === "daily") {
+                const n = addTo(dailyStorageKey, {}, text, action.position);
+                if (n > 0) { changed = true; lastAdded = { list: "daily", text }; notes.push(`Added “${text}” to Daily Progress (every day) at position ${n}.`); }
+                else if (n === -1) notes.push(`“${text}” is already in Daily Progress.`);
+                return;
+            }
+            let weekly = action.recurrence === "weekly";
+            if (!days.length && (list === "weekdays" || list === "weekend")) { days = list === "weekdays" ? dayIds.slice(0, 5) : dayIds.slice(5); weekly = true; }
+            if (!days.length) return;
+            const week = WEEK_WORDS.includes(action.week) ? action.week : null;
+            const added = [], dups = [];
+            days.forEach(d => {
+                const onDate = weekly ? null : resolveOnDate(d, week);
+                const n = addTo(`${weekTasksKey}_${d}`, onDate ? { onDate } : {}, text, action.position);
+                if (n > 0) added.push({ d, onDate }); else if (n === -1) dups.push(d);
+            });
+            if (added.length) {
+                changed = true; lastAdded = { list: days.every(d => dayIds.slice(5).includes(d)) ? "weekend" : "weekdays", text };
+                if (weekly) notes.push(`Added “${text}” as a repeating task every ${added.map(x => dayNames[x.d]).join(" and ")}.`);
+                else notes.push(`Added “${text}” for ${added.map(x => niceDate(x.onDate)).join(" and ")} (one time only, it will not repeat).`);
+            }
+            if (dups.length) notes.push(`“${text}” is already on your ${dups.map(d => dayNames[d]).join(" and ")} list.`);
+        };
         const moveTask = (listName, textLower, position) => {
             const keys = listName === "weekdays" ? dayIds.slice(0, 5).map(d => `${weekTasksKey}_${d}`) : listName === "weekend" ? dayIds.slice(5).map(d => `${weekTasksKey}_${d}`) : [dailyStorageKey];
             let moved = 0, title = "";
@@ -1271,21 +1382,25 @@ function initializeDashboard(initialAccount) {
             if (action.type === "add_task" && action.list === "today") action = { ...action, type: "add_today_task" };
             if (action.type === "add_today_task" && text) {
                 const n = addTo(dailyStorageKey, { oneDay: true, day: dateKey(appNow()) }, text, action.position);
-                if (n) { changed = true; notes.push(`Added “${text}” to your plan for today.`); }
-            } else if (action.type === "add_task" && text && action.list === "daily") {
-                const n = addTo(dailyStorageKey, {}, text, action.position);
-                if (n) { changed = true; lastAdded = { list: "daily", text }; notes.push(`Added “${text}” to Daily Progress at position ${n}.`); }
-            } else if (action.type === "add_task" && text && (action.list === "weekdays" || action.list === "weekend")) {
-                const pool = action.list === "weekdays" ? dayIds.slice(0, 5) : dayIds.slice(5);
-                let days = Array.isArray(action.days) ? action.days.filter(d => pool.includes(d)) : [];
-                if (!days.length) days = pool;
-                const done = days.filter(d => addTo(`${weekTasksKey}_${d}`, {}, text, action.position));
-                if (done.length) { changed = true; lastAdded = { list: action.list, text }; notes.push(`Added “${text}” to ${done.map(dayShortName).join(", ")}.`); }
+                if (n > 0) { changed = true; notes.push(`Added “${text}” to your plan for today.`); }
+                else if (n === -1) notes.push(`“${text}” is already in your plan for today.`);
+            } else if (action.type === "add_task" && text) {
+                doAdd(action, text);
             } else if (action.type === "move_task" && text) {
                 let result = null, used = action.list;
                 for (const name of (action.list ? [action.list] : ["daily", "weekdays", "weekend"])) { result = moveTask(name, text.toLowerCase(), action.position); if (result) { used = name; break; } }
                 if (result) { changed = true; lastAdded = { list: used, text: result.title }; notes.push(`Moved “${result.title}” to position ${result.n}.`); }
                 else notes.push(`I couldn't find “${text}” to move.`);
+            } else if (action.type === "reschedule_task" && text) {
+                const found = findTasksByText(text);
+                if (found.length !== 1) notes.push(found.length ? `I found ${found.length} tasks like “${text}”. Please tell me which one you mean.` : `I couldn't find “${text}”.`);
+                else {
+                    const before = notes.length, old = found[0];
+                    createdRefs = [];
+                    doAdd({ ...action, text: old.text }, old.text);
+                    if (createdRefs.length) { removeMatch(old); changed = true; }
+                    else if (notes.length === before) notes.push("I couldn't move that task.");
+                }
             } else if (action.type === "complete_task") {
                 completions.push({ text: text.toLowerCase(), number: Number(action.number) || 0 });
             }
@@ -1303,29 +1418,31 @@ function initializeDashboard(initialAccount) {
         return notes;
     }
     // Removing tasks: always asks first. Finds tasks by their words across every list.
-    function findTasksByText(text) {
+    function findTasksByText(text, day) {
         const q = String(text || "").toLowerCase().trim();
-        if (!q) return [];
+        if (!q && !day) return [];
         const groups = [
             { group: "daily", label: "Daily Progress", keys: [dailyStorageKey], pick: t => !t.oneDay },
             { group: "today", label: "Today's plan", keys: [dailyStorageKey], pick: t => !!t.oneDay },
             { group: "weekdays", label: "Weekdays", keys: dayIds.slice(0, 5).map(d => `${weekTasksKey}_${d}`), pick: () => true },
             { group: "weekend", label: "Weekend", keys: dayIds.slice(5).map(d => `${weekTasksKey}_${d}`), pick: () => true }
-        ];
+        ].filter(g => !day || g.keys.every(k => k !== dailyStorageKey)).map(g => day ? { ...g, keys: g.keys.filter(k => k.endsWith("_" + day)) } : g).filter(g => g.keys.length);
         const collect = test => {
             const found = [];
             groups.forEach(g => {
                 const byText = new Map();
                 g.keys.forEach(key => readTaskArray(key).forEach(t => {
                     if (!g.pick(t) || !test(t.text.toLowerCase())) return;
-                    const id = t.text.toLowerCase();
-                    if (!byText.has(id)) byText.set(id, { text: t.text, label: g.label, refs: [] });
+                    if (day) { /* only this weekday */ }
+                    const id = t.text.toLowerCase() + (t.onDate || "");
+                    if (!byText.has(id)) byText.set(id, { text: t.text, label: (day ? dayNames[day] : g.label) + (t.onDate ? " (one time, " + niceDate(t.onDate) + ")" : ""), refs: [] });
                     byText.get(id).refs.push({ key, id: t.id });
                 }));
                 byText.forEach(v => found.push(v));
             });
             return found;
         };
+        if (!q) return collect(() => true);
         const exact = collect(t => t === q);
         return exact.length ? exact : collect(t => t.includes(q));
     }
@@ -1340,9 +1457,9 @@ function initializeDashboard(initialAccount) {
         if (removed) { storageKey = activeListKey(); loadTasks(); renderTasks(); }
         return removed > 0;
     }
-    function askConfirmRemove(taskText) {
-        const matches = findTasksByText(taskText);
-        if (!matches.length) { addChatMessage("bot", `I couldn't find a task like “${taskText}”. 🤔 Tell me a few words from it and I'll look again.`); return; }
+    function askConfirmRemove(taskText, day) {
+        const matches = findTasksByText(taskText, day);
+        if (!matches.length) { addChatMessage("bot", `I couldn't find ${taskText ? `a task like “${taskText}”` : `a task on ${dayNames[day] || "that day"}`}. 🤔 Tell me a few words from it and I'll look again.`); return; }
         const list = readChat();
         const choices = matches.length === 1
             ? [{ label: "Yes, remove it", list: "yes" }, { label: "No, keep it", list: "no" }]
@@ -1361,10 +1478,14 @@ function initializeDashboard(initialAccount) {
     }
     // "remove gym", "delete the water task from daily progress"
     function parseRemoveCommand(text) {
-        const m = text.trim().match(/^(?:please\s+)?(?:remove|delete|erase|clear)\s+(?:the\s+|my\s+|this\s+|that\s+)*(?:task\s*)?[:\-,]?\s*(.+?)(?:\s+task)?(?:\s+(?:from|in|off)\s+(?:the\s+|my\s+)?(?:daily progress|today'?s plan|plan for today|daily task|daily|week ?days?|weekend)(?:\s+list)?)?\s*[.!]*$/i);
+        const m = text.trim().match(/^(?:please\s+)?(?:remove|delete|erase|clear)\s+(?:the\s+|my\s+|this\s+|that\s+)*(?:task\s*)?[:\-,]?\s*(.+?)(?:\s+tasks?)?(?:\s+(?:from|in|off)\s+(?:the\s+|my\s+)?(?:daily progress|today'?s plan|plan for today|daily task|daily|week ?days?|weekend)(?:\s+list)?)?\s*[.!]*$/i);
         if (!m) return null;
-        const body = m[1].trim();
-        return body && body.length <= 200 && !/^(all|everything|chat|history|messages?)\b/i.test(body) ? body : null;
+        let body = m[1].trim(), day = null;
+        const dayOnly = body.match(new RegExp("^(" + DAY_RE + ")$", "i"));
+        if (dayOnly) return { text: "", day: dayIdFromWord(dayOnly[1]) };
+        const tail = body.match(new RegExp("^(.*?)\\s+(?:on|from|for|of)\\s+(" + DAY_RE + ")(?:'?s)?(?:\\s+list)?$", "i"));
+        if (tail) { body = tail[1].trim(); day = dayIdFromWord(tail[2]); }
+        return body.length <= 200 && !/^(all|everything|chat|history|messages?)\b/i.test(body) ? { text: body, day } : null;
     }
     // Built-in answers used when the AI service is not connected, so the bot never goes silent.
     function localBrain(text, networkIssue) {
@@ -1390,15 +1511,54 @@ function initializeDashboard(initialAccount) {
         const t = text.trim();
         return !(/\?\s*$/.test(t) || /^(?:please\s+)?(?:add|create|put|move|change|changes|shift|remove|delete|tick|complete|set|show|tell|what|who|when|where|how|which|why|can you|could you|will you|do you|are you|hi|hello|hey)\b/i.test(t));
     }
-    function reasonReply(active, text) {
-        const weak = /\b(forgot|forget|forgotten|lazy|laziness|didn'?t feel|no mood|bored|skipped|did not want|didn'?t want)\b/i.test(text);
-        return weak
-            ? `Thanks for being honest, ${username}. 😊 Try not to let “${active.text}” slip next time, because your daily progress can break. A small tip: set a time on the task so I can remind you. Thank you for your reply.`
-            : `I understand, ${username}. Thanks for telling me. 😊 Things like that happen. Let's try to fit “${active.text}” in next time so your daily progress stays strong. Thank you for your reply.`;
+    // Contextual help, not a judgement: which kind of reason is it?
+    function classifyReason(text) {
+        const t = text.toLowerCase();
+        if (/\b(hospital|emergency|accident|ambulance|surgery|admitted|icu|passed away|funeral|died|death)\b/.test(t)) return "emergency";
+        if (/\b(mom|mother|dad|father|parents?|family|sister|brother|grand(?:ma|pa|mother|father)|relatives?|function|wedding|guests?)\b/.test(t)) return "family";
+        if (/\b(sick|ill|fever|cold|headache|pain|doctor|unwell|not feeling well|injur\w*|health)\b/.test(t)) return "health";
+        if (/\b(professor|college|exam|lab|assignment|project|office|boss|meeting|work|class|urgent|deadline|submission)\b/.test(t)) return "work";
+        if (/\b(friends?|hanging|hang out|party|movie|outing|trip|went out|out with)\b/.test(t)) return "social";
+        if (/\b(forgot|forget|forgotten|lazy|laziness|didn'?t feel|no mood|bored|skipped|did not want|didn'?t want|procrastinat\w*|distracted|phone|scrolling)\b/.test(t)) return "procrastination";
+        if (/\b(tired|exhausted|sleep|slept|rest|burn(?:ed|t)? ?out|relax\w*)\b/.test(t)) return "rest";
+        if (/\b(busy|clash|conflict|no time|late|traffic|schedule)\b/.test(t)) return "conflict";
+        return "unclear";
     }
-    async function handleUserReply(text) {
+    function reasonReply(active, text) {
+        const times = readMissed().filter(m => m.text.toLowerCase() === active.text.toLowerCase()).length;
+        const kind = classifyReason(text), task = `“${active.text}”`;
+        const repeat = times >= 3 ? ` I also see ${task} has been missed ${times} times now. Is the time realistic, or should we break it into smaller steps or change its schedule?` : "";
+        const lines = {
+            emergency: `I'm so sorry you had to deal with that, ${username}. Please take care of yourself and your family first. We can reschedule ${task} whenever you're ready.`,
+            family: `Oh, that's completely understandable. Family comes first. Whenever you're free, tell me and we'll move ${task} to a better time.`,
+            health: `I'm sorry you weren't feeling well. Please rest and look after your health. We can move ${task} to a day when you feel better.`,
+            work: `That makes sense. Unexpected college or work can take priority. Let's adjust your schedule so you can finish ${task} without getting overwhelmed. Would you like to move it to tomorrow?`,
+            social: `I understand. Spending time with friends is okay once in a while. Let's plan a time for ${task} so it doesn't get postponed again. Would you like to reschedule it?`,
+            procrastination: `Thanks for being honest, ${username}. I understand motivation is sometimes low, but let's not let this become a habit. Can we break ${task} into a smaller step and finish it tomorrow?`,
+            rest: `Rest matters too. Let's be kind to ourselves and plan ${task} for a time when you have energy. Would you like to try tomorrow?`,
+            conflict: `That's understandable. Let's find a more realistic time for ${task}. Would you like to move it to tomorrow evening?`,
+            unclear: `Thanks for telling me, ${username}. 😊 Let's make a plan so ${task} fits in next time. Would you like to reschedule it?`
+        };
+        return `${lines[kind]}${repeat} Thank you for your reply.`;
+    }
+    async function handleUserReply(text, existingId) {
         if (chatBusy) return;
-        addChatMessage("user", text);
+        const id = existingId || addChatMessage("user", text);
+        currentUserMsgId = id; createdRefs = [];
+        try { await processUserText(text); }
+        finally {
+            const mine = createdRefs.slice();
+            if (mine.length) {
+                const owner = readChat().find(m => m.id === id);
+                updateChatMessage(id, { created: [...((owner && owner.created) || []), ...mine] });
+                // An edited message replaces the task it created before (never a second copy).
+                if (editReplace && editReplace.length) removeMatch({ refs: editReplace.filter(r => !mine.some(c => c.key === r.key && c.id === r.id)), text: "" });
+            }
+            editReplace = null;
+            refreshChat();
+        }
+    }
+    async function processUserText(text) {
         const active = activeMissed();
         if (/^(?:cancel|never mind|nevermind|forget it|stop)\b/i.test(text.trim()) && pendingAdd) { pendingAdd = null; addChatMessage("bot", "No problem, cancelled. 😊"); return; }
         const move = parseMoveCommand(text);
@@ -1408,8 +1568,8 @@ function initializeDashboard(initialAccount) {
             addChatMessage("bot", notes.length ? `Done! 🎉\n${notes.map(n => "✓ " + n).join("\n")}` : "I couldn't move that. Please try again.");
             return;
         }
-        const removeText = parseRemoveCommand(text);
-        if (removeText) { pendingAdd = null; askConfirmRemove(removeText); return; }
+        const removeCmd = parseRemoveCommand(text);
+        if (removeCmd) { pendingAdd = null; askConfirmRemove(removeCmd.text, removeCmd.day); return; }
         // "add a task" with nothing else: ask what task
         const bare = text.trim().match(new RegExp("^(?:please\\s+)?(?:add|create)\\s+(?:a\\s+|new\\s+|the\\s+|one\\s+|this\\s+)*tasks?(?:\\s+(?:to|in|into|under|on)\\s+(?:the\\s+)?(" + LIST_WORDS + "))?\\s*[.!?]*$", "i"));
         if (bare) {
@@ -1424,8 +1584,8 @@ function initializeDashboard(initialAccount) {
         }
         if (cmd) {
             pendingAdd = null;
-            if (cmd.list) {
-                const notes = applyChatActions([{ type: "add_task", text: cmd.text, list: cmd.list, position: cmd.position }]);
+            if (cmd.list || cmd.sched) {
+                const notes = applyChatActions([{ type: "add_task", text: cmd.text, list: cmd.sched ? undefined : cmd.list, position: cmd.position, ...scheduleToAction(cmd.sched) }]);
                 addChatMessage("bot", notes.length ? `Done! 🎉\n${notes.map(n => "✓ " + n).join("\n")}\nTip: you can say “first position” to move it up.` : "I couldn't add that. Please try again.");
             } else askWhereToAdd(cmd.text, undefined, cmd.position);
             return;
@@ -1442,12 +1602,12 @@ function initializeDashboard(initialAccount) {
             } else addChatMessage("bot", localBrain(text, !result));
             return;
         }
-        const removals = result.actions.filter(a => a && a.type === "remove_task" && typeof a.text === "string" && a.text.trim());
+        const removals = result.actions.filter(a => a && a.type === "remove_task" && ((typeof a.text === "string" && a.text.trim()) || dayIds.includes((a.days || [])[0])));
         const notes = applyChatActions(result.actions.filter(a => !(a && a.type === "remove_task")));
         if (active && result.reasonGiven) recordReason(active, text);
         if (result.askList && !notes.length) askWhereToAdd(result.askList, result.reply);
         else addChatMessage("bot", notes.length ? `${result.reply}\n\n${notes.map(n => "✓ " + n).join("\n")}` : result.reply);
-        if (removals.length) askConfirmRemove(removals[0].text.trim().slice(0, 200));
+        if (removals.length) askConfirmRemove(String(removals[0].text || "").trim().slice(0, 200), dayIds.includes((removals[0].days || [])[0]) ? removals[0].days[0] : null);
         if (active && result.reasonGiven) askNextMissed();
     }
     function refreshChat() {
@@ -1460,13 +1620,32 @@ function initializeDashboard(initialAccount) {
         const active = activeMissed();
         const showPopup = !!active && chatUi.panel.hidden && !chatPopupDismissed;
         chatUi.popup.hidden = !showPopup;
-        if (showPopup) chatUi.popupText.textContent = `Why didn't you complete “${active.text}” ${dayWord(active.day)}? Tap to tell me.`;
+        if (showPopup) chatUi.popupText.textContent = `Was something stopping you from finishing “${active.text}” ${dayWord(active.day)}? Tap to tell me.`;
         const log = chatUi.log, stick = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
         log.replaceChildren();
         readChat().forEach(message => {
             const bubble = document.createElement("div");
             bubble.className = `chat-msg chat-${message.role}`;
+            if (message.role === "user" && editingId === message.id) {
+                bubble.classList.add("chat-editing"); bubble.dataset.id = message.id;
+                const area = document.createElement("textarea");
+                area.value = editDraft; area.rows = 2; area.maxLength = 1000; area.setAttribute("aria-label", "Edit your message");
+                const fit = () => { area.style.height = "auto"; area.style.height = Math.min(area.scrollHeight + 2, 120) + "px"; };
+                area.addEventListener("input", () => { editDraft = area.value; fit(); });
+                area.addEventListener("keydown", event => {
+                    if (event.key === "Escape") { event.stopPropagation(); cancelEdit(); }
+                    else if (event.key === "Enter" && !event.shiftKey && !event.isComposing && window.matchMedia("(pointer: fine)").matches) { event.preventDefault(); saveEdit(); }
+                });
+                const row = document.createElement("div"); row.className = "chat-edit-actions";
+                const save = document.createElement("button"); save.type = "button"; save.className = "chat-edit-save"; save.textContent = "Save"; save.addEventListener("click", saveEdit);
+                const cancelButton = document.createElement("button"); cancelButton.type = "button"; cancelButton.className = "chat-edit-cancel"; cancelButton.textContent = "Cancel"; cancelButton.addEventListener("click", cancelEdit);
+                row.append(cancelButton, save); bubble.append(area, row); log.appendChild(bubble);
+                if (editFocus) { editFocus = false; setTimeout(() => { fit(); area.focus({ preventScroll: true }); area.setSelectionRange(area.value.length, area.value.length); }, 0); }
+                return;
+            }
             bubble.textContent = message.text;
+            if (message.role === "user") bubble.dataset.id = message.id;
+            if (message.edited) { const mark = document.createElement("small"); mark.className = "chat-edited"; mark.textContent = " (edited)"; bubble.appendChild(mark); }
             log.appendChild(bubble);
             if (message.choices) {
                 const row = document.createElement("div");
@@ -1521,6 +1700,103 @@ function initializeDashboard(initialAccount) {
         chatUi.fab.setAttribute("aria-expanded", "false");
     }
     // Voice input: speech is turned into text in the chat box; the user presses Enter to send.
+    // ---- Edit / delete your own messages (long-press on a phone, right-click or hold on a computer) ----
+    let menuEl = null, menuOpenedAt = 0, editingId = null, editDraft = "", editFocus = false;
+    function closeMessageMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
+    function placeMenu(x, y) {
+        const w = menuEl.offsetWidth, h = menuEl.offsetHeight;
+        menuEl.style.left = Math.max(8, Math.min(x, window.innerWidth - w - 8)) + "px";
+        menuEl.style.top = Math.max(8, Math.min(y, window.innerHeight - h - 8)) + "px";
+    }
+    function menuButton(label, fn, danger) {
+        const b = document.createElement("button");
+        b.type = "button"; b.setAttribute("role", "menuitem"); b.textContent = label;
+        if (danger) b.classList.add("danger");
+        b.addEventListener("click", fn);
+        menuEl.appendChild(b);
+        return b;
+    }
+    function openMessageMenu(id, x, y) {
+        const message = readChat().find(m => m.id === id);
+        if (!message || message.role !== "user") return;
+        closeMessageMenu();
+        menuEl = document.createElement("div");
+        menuEl.className = "chat-menu"; menuEl.setAttribute("role", "menu"); menuEl.setAttribute("aria-label", "Message options");
+        menuButton("Edit message", () => { closeMessageMenu(); startEdit(id); });
+        menuButton("Delete message", () => showDeleteConfirm(id, x, y), true);
+        document.body.appendChild(menuEl); menuOpenedAt = performance.now();
+        placeMenu(x, y);
+        menuEl.querySelector("button").focus({ preventScroll: true });
+    }
+    function showDeleteConfirm(id, x, y) {
+        const message = readChat().find(m => m.id === id);
+        if (!message || !menuEl) return;
+        const alive = (message.created || []).filter(ref => readTaskArray(ref.key).some(t => t.id === ref.id));
+        menuEl.replaceChildren();
+        const q = document.createElement("div"); q.className = "chat-menu-title"; q.textContent = alive.length ? "Delete this message? The task it created stays unless you also choose to remove it." : "Delete this message?";
+        menuEl.appendChild(q);
+        menuButton(alive.length ? "Delete message only" : "Delete", () => { closeMessageMenu(); deleteMessage(id, false); }, true);
+        if (alive.length) menuButton("Delete message and task", () => { closeMessageMenu(); deleteMessage(id, true); }, true);
+        menuButton("Cancel", closeMessageMenu);
+        placeMenu(x, y);
+    }
+    function deleteMessage(id, alsoTasks) {
+        const message = readChat().find(m => m.id === id);
+        if (!message) return;
+        if (alsoTasks) {
+            const refs = (message.created || []).filter(ref => readTaskArray(ref.key).some(t => t.id === ref.id));
+            if (refs.length) removeMatch({ refs, text: "" });
+        }
+        writeJson(chatKey, readChat().filter(m => m.id !== id));
+        if (editingId === id) editingId = null;
+        refreshChat();
+        showToast(alsoTasks ? "Message and task deleted." : "Message deleted.");
+    }
+    function startEdit(id) {
+        const message = readChat().find(m => m.id === id);
+        if (!message || chatBusy) return;
+        editingId = id; editDraft = message.text; editFocus = true;
+        refreshChat();
+    }
+    function cancelEdit() { editingId = null; refreshChat(); }
+    function saveEdit() {
+        const id = editingId, text = editDraft.trim().replace(/\s+/g, " ");
+        const message = readChat().find(m => m.id === id);
+        if (!message || chatBusy) return;
+        if (!text) { showToast("A message can't be empty.", "!"); return; }
+        if (text === message.text) { cancelEdit(); return; }
+        editingId = null;
+        editReplace = (message.created || []).filter(ref => readTaskArray(ref.key).some(t => t.id === ref.id));
+        updateChatMessage(id, { text, edited: true, created: [] });
+        refreshChat();
+        handleUserReply(text, id);
+    }
+    function setupMessageMenu() {
+        const log = chatUi.log;
+        let timer = null, startX = 0, startY = 0, fired = false;
+        const bubbleOf = target => target && target.closest ? target.closest(".chat-user[data-id]") : null;
+        const cancel = () => { clearTimeout(timer); timer = null; };
+        log.addEventListener("pointerdown", event => {
+            if (event.button > 0) return;
+            const bubble = bubbleOf(event.target);
+            if (!bubble || bubble.classList.contains("chat-editing")) return;
+            fired = false; startX = event.clientX; startY = event.clientY; cancel();
+            timer = setTimeout(() => { fired = true; timer = null; openMessageMenu(bubble.dataset.id, startX, startY); }, event.pointerType === "mouse" ? 600 : 450);
+        });
+        log.addEventListener("pointermove", event => { if (timer && Math.hypot(event.clientX - startX, event.clientY - startY) > 10) cancel(); });
+        ["pointerup", "pointercancel", "pointerleave"].forEach(name => log.addEventListener(name, cancel));
+        log.addEventListener("contextmenu", event => {
+            const bubble = bubbleOf(event.target);
+            if (!bubble) return;
+            event.preventDefault(); cancel();
+            if (bubble.classList.contains("chat-editing")) return;
+            if (!fired) openMessageMenu(bubble.dataset.id, event.clientX, event.clientY);
+            fired = false;
+        });
+        log.addEventListener("scroll", () => { if (performance.now() - menuOpenedAt > 500) closeMessageMenu(); }, { passive: true });
+        document.addEventListener("pointerdown", event => { if (menuEl && !menuEl.contains(event.target)) closeMessageMenu(); }, true);
+        document.addEventListener("keydown", event => { if (event.key === "Escape" && menuEl) { closeMessageMenu(); event.stopPropagation(); } }, true);
+    }
     let stopVoice = () => {};
     function autosizeChat() {
         const el = chatUi && chatUi.input; if (!el) return;
@@ -1597,6 +1873,7 @@ function initializeDashboard(initialAccount) {
             handleUserReply(text);
             chatUi.input.focus({ preventScroll: true });
         });
+        setupMessageMenu();
         chatUi.input.addEventListener("input", autosizeChat);
         chatUi.input.addEventListener("keydown", event => {
             // On a computer Enter sends and Shift+Enter makes a new line. On a phone Enter makes a new line.
@@ -1833,7 +2110,8 @@ function initializeDashboard(initialAccount) {
     renderTasks();
     if (resetHappened) showToast(`New day, ${username}! Your tasks are fresh again. Let's go! 💪`, "💪", 4500);
     repairPastPlanned();
-    setInterval(() => { todayId = ['sun','mon','tue','wed','thu','fri','sat'][appNow().getDay()]; renderTaskViewSelectors(); const rolled = rolloverDaily(); if (rolled && selectedView === 'daily') { loadTasks(); renderTasks(); showToast(`New day, ${username}! Your tasks are fresh again. Let's go! 💪`, "💪", 4500); } else if (selectedView !== 'daily') resetForNewDay(true); resetWeekdayTasksForToday(); }, 30000);
+    purgeExpiredOneTime();
+    setInterval(() => { todayId = ['sun','mon','tue','wed','thu','fri','sat'][appNow().getDay()]; renderTaskViewSelectors(); const rolled = rolloverDaily(); if (rolled && selectedView === 'daily') { loadTasks(); renderTasks(); showToast(`New day, ${username}! Your tasks are fresh again. Let's go! 💪`, "💪", 4500); } else if (selectedView !== 'daily') resetForNewDay(true); resetWeekdayTasksForToday(); purgeExpiredOneTime(); }, 30000);
     setInterval(checkTaskTimers, 1000);
     // Notification permission banner (must be tapped by the user), birthday greeting, today's reminders.
     function setupNotifications() {
