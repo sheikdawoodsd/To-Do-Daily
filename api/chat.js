@@ -184,7 +184,7 @@ async function callAnthropic(system, messages) {
         method: "POST",
         headers: { "content-type": "application/json", "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01" },
         body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL || "claude-haiku-5-5", max_tokens: 700, temperature: 0.6, system, messages }),
-        signal: AbortSignal.timeout(14000)
+        signal: AbortSignal.timeout(9000)
     });
     if (!response.ok) throw new Error(`anthropic ${response.status}`);
     const data = await response.json();
@@ -207,9 +207,9 @@ async function callOllama(system, messages) {
                 method: "POST",
                 headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
                 body: JSON.stringify(body),
-                signal: AbortSignal.timeout(15000)
+                signal: AbortSignal.timeout(10000)
             });
-        } catch (error) { status = 0; console.error("chat: ollama network", model, error && error.name); continue; }
+        } catch (error) { status = 0; console.error("chat: ollama network", model, error && error.name); break; }   // slow or unreachable: do not wait again, let the next provider answer
         if (response.ok) {
             const data = await response.json();
             const text = data.message && typeof data.message.content === "string" ? data.message.content : "";
@@ -267,7 +267,7 @@ async function callGemini(system, messages) {
                 method: "POST",
                 headers: { "content-type": "application/json", "x-goog-api-key": key },
                 body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents, generationConfig }),
-                signal: AbortSignal.timeout(14000)
+                signal: AbortSignal.timeout(9000)
             });
             if (response.ok) {
                 const data = await response.json();
@@ -295,7 +295,7 @@ async function callGateway(system, messages, token) {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({ model: GATEWAY_MODEL, max_tokens: 700, temperature: 0.6, messages: [{ role: "system", content: system }, ...messages] }),
-        signal: AbortSignal.timeout(14000)
+        signal: AbortSignal.timeout(9000)
     });
     if ([401, 402, 403].includes(response.status)) { const err = new Error("gateway_denied"); err.denied = true; throw err; }
     if (!response.ok) throw new Error(`gateway ${response.status}`);
