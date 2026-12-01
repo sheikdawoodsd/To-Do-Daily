@@ -60,3 +60,9 @@ OLLAMA_API_KEY (sensitive), OLLAMA_MODEL (default gpt-oss:20b). GEMINI_API_KEY i
 - Overdue one-time tasks are asked about once, in a friendly way. Completed ones are never asked.
 - Try: I took my mom to the hospital / I went out with friends / my professor gave urgent work / I just didn't feel like it
 - The bot never reschedules or deletes on its own after a reason; it only asks.
+
+## 4 AM cycle and check-ins
+- Tick a Monday (or any weekday/weekend) task: at Tuesday 4 AM it is unticked again, still in the list. Before 4 AM nothing resets. History stays in the progress bars.
+- At the new cycle the bot asks only about what was left unfinished yesterday, once per task and date: "“hi” was unfinished yesterday. Can I know the reason, why didn't you finish it?"
+- Your answer gets an instant reply, then Reschedule / Cancel buttons. Reschedule asks for a day and adds a one-time copy; Cancel changes nothing.
+- Send with Enter (typed or by voice): the keyboard closes and the reply is in view. Tap the box to type again.

@@ -806,19 +806,11 @@ function initializeDashboard(initialAccount) {
     }
     // Daily Reset: local-calendar date check on load and every 30 seconds.
     const lastResetKey=`todoDaily_lastResetDate_${email}`;
+    // Weekday and weekend lists now reset together with the daily list at 4 AM (see rolloverDaily).
     function resetWeekdayTasksForToday() {
-        const today=dateKey(appNow()), key=`${weekTasksKey}_${todayId}`, resetKey=`${lastResetKey}_${todayId}`;
-        if(!dayIds.includes(todayId))return false;
-        const last=localStorage.getItem(resetKey);
-        if(!last){localStorage.setItem(resetKey,today);return false;}
-        if(last===today)return false;
-        const list=readTaskArray(key);let changed=false;
-        list.forEach(task=>{if(task.completed){task.completed=false;delete task.completedAt;changed=true;}});
-        if(changed)localStorage.setItem(key,JSON.stringify(list));
-        localStorage.setItem(resetKey,today);
-        if(selectedView!=='daily'&&selectedDay===todayId){tasks=list;renderTasks();}
-        if(changed)showToast(`New day, ${username}! Your ${dayNames[todayId]} tasks are fresh again. 💪`,'💪',4000);
-        return changed;
+        const today=dateKey(appNow()), resetKey=`${lastResetKey}_${todayId}`;
+        if(dayIds.includes(todayId)&&localStorage.getItem(resetKey)!==today)localStorage.setItem(resetKey,today);
+        return false;
     }
     // Daily rollover (4 AM): untick the Daily Progress list, remove one-day tasks, and hand unfinished tasks to the chat assistant.
     function rolloverDaily(force=false) {
@@ -836,6 +828,19 @@ function initializeDashboard(initialAccount) {
         });
         try{localStorage.setItem(dailyStorageKey,JSON.stringify(keep));}catch{return false;}
         localStorage.setItem(lastResetKey,today);
+        // The weekday or weekend list of the cycle that just ended: ask about what was left, then untick every
+        // weekday/weekend list so each task starts the new cycle fresh. Completion history stays in the daily log.
+        const endedDay=dayIds[(new Date(`${last}T12:00:00`).getDay()+6)%7];
+        const endedKey=`${weekTasksKey}_${endedDay}`;
+        readTaskArray(endedKey).forEach(task=>{if(!task.completed&&(!task.onDate||task.onDate===last))missed.push(task);});
+        dayIds.forEach(d=>{
+            const key=`${weekTasksKey}_${d}`,items=readTaskArray(key);let changed=false;
+            items.forEach(task=>{if(task.completed){task.completed=false;delete task.completedAt;changed=true;}});
+            if(changed)writeJson(key,items);
+            localStorage.setItem(`${lastResetKey}_${d}`,today);
+        });
+        // Only the cycle that just ended is asked about. Older unanswered questions are dropped.
+        writeJson(missedKey,readMissed().filter(m=>m.reason!==null||m.day>=last));
         queueMissed(missed,last);
         askNextMissed();
         updatePlannedCount();
@@ -852,9 +857,8 @@ function initializeDashboard(initialAccount) {
         const last=localStorage.getItem(resetKey);
         if(!last){localStorage.setItem(resetKey,today);updatePlannedCount();return false;}
         if(last===today)return false;
-        let changed=false;tasks.forEach(task=>{if(task.completed){task.completed=false;delete task.completedAt;changed=true;}});
+        let changed=false;
         localStorage.setItem(resetKey,today);
-        if(changed)saveTasks();
         updatePlannedCount();
         renderTasks();
         if(showToastAfter)showToast(`New day, ${username}! Your tasks are fresh again. Let's go! 💪`,"💪",4500);
@@ -1180,10 +1184,41 @@ function initializeDashboard(initialAccount) {
             const key = `${weekTasksKey}_${d}`, list = readTaskArray(key);
             const old = list.filter(t => t.onDate && t.onDate < today);
             if (!old.length) return;
-            old.filter(t => !t.completed).forEach(t => queueMissed([t], t.onDate));
+            const yest = appNow(); yest.setDate(yest.getDate() - 1);
+            old.filter(t => !t.completed && t.onDate === dateKey(yest)).forEach(t => queueMissed([t], t.onDate));
             if (writeJson(key, list.filter(t => !(t.onDate && t.onDate < today)))) changed = true;
         });
         if (changed) { askNextMissed(); if (selectedView !== "daily") { storageKey = activeListKey(); loadTasks(); renderTasks(); } }
+    }
+    // After a reason: ask what to do. Nothing is changed unless the user taps Reschedule and picks a day.
+    function offerReschedule(missed) {
+        const list = readChat();
+        list.push({ id: makeId(), role: "bot", text: "Would you like to reschedule it?", ts: Date.now(),
+            choices: [{ label: "Reschedule", list: "rs" }, { label: "Cancel", list: "cancel" }], reschedule: { task: missed.text } });
+        writeJson(chatKey, list.slice(-200));
+        refreshChat();
+    }
+    function chooseReschedule(message, choice) {
+        updateChatMessage(message.id, { chosen: choice.list });
+        if (choice.list === "cancel") { addChatMessage("bot", "No problem, I'll leave it as it is. You've got this! 💪"); askNextMissed(); return; }
+        if (choice.list === "rs") {
+            const options = [];
+            for (let i = 1; i <= 6; i++) {
+                const d = appNow(); d.setDate(d.getDate() + i);
+                const id = dayIds[(d.getDay() + 6) % 7];
+                options.push({ label: i === 1 ? "Tomorrow" : d.toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short" }), list: `day:${id}:${i === 1 ? "tomorrow" : "-"}` });
+            }
+            options.push({ label: "Cancel", list: "cancel" });
+            const list = readChat();
+            list.push({ id: makeId(), role: "bot", text: "Which day should I move it to?", ts: Date.now(), choices: options, reschedule: message.reschedule });
+            writeJson(chatKey, list.slice(-200));
+            refreshChat();
+            return;
+        }
+        const [, dayId, week] = choice.list.split(":");
+        const notes = applyChatActions([{ type: "add_task", text: message.reschedule.task, days: [dayId], recurrence: "once", week: week === "tomorrow" ? "tomorrow" : undefined }]);
+        addChatMessage("bot", notes.length ? `Done! 🎉\n${notes.map(n => "✓ " + n).join("\n")}` : "I couldn't reschedule that. Please try again.");
+        askNextMissed();
     }
     function askWhereToAdd(taskText, lead, position) {
         const list = readChat();
@@ -1243,8 +1278,8 @@ function initializeDashboard(initialAccount) {
         if (!next) { if (state.activeId) { delete state.activeId; writeJson(chatStateKey, state); } refreshChat(); return; }
         next.asked = true; writeJson(missedKey, list);
         state.activeId = next.id; writeJson(chatStateKey, state);
-        addChatMessage("bot", `Hey ${username}, I noticed “${next.text}” was still pending ${dayWord(next.day)}. Was something stopping you from finishing it? 🙂`);
-        notifyBrowser("TO DO Daily", `Was something stopping you from finishing “${next.text}”? Tap to tell me.`, `missed-${next.id}`);
+        addChatMessage("bot", `Hey ${username}, “${next.text}” was unfinished ${dayWord(next.day)}. Can I know the reason, why didn't you finish it? 🙂`);
+        notifyBrowser("TO DO Daily", `“${next.text}” was unfinished ${dayWord(next.day)}. Tap to tell me why.`, `missed-${next.id}`);
         chatPopupDismissed = false;
     }
     let chatBusy = false, chatTyping = false, chatPopupDismissed = false;
@@ -1294,7 +1329,7 @@ function initializeDashboard(initialAccount) {
         const body = JSON.stringify({ messages, context: chatContext(active) });
         for (let attempt = 0; attempt < 2; attempt++) {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), attempt ? 20000 : 18000);
+            const timer = setTimeout(() => controller.abort(), attempt ? 12000 : 25000);
             try {
                 const response = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body, signal: controller.signal });
                 if (response.status === 503) return { notConfigured: true };
@@ -1302,7 +1337,7 @@ function initializeDashboard(initialAccount) {
                     const data = await response.json();
                     if (data && typeof data.reply === "string" && data.reply.trim()) return { reply: data.reply.trim(), actions: Array.isArray(data.actions) ? data.actions.slice(0, 5) : [], reasonGiven: data.reasonGiven === true, askList: typeof data.askList === "string" ? data.askList.trim().slice(0, 200) : "" };
                 } else if (response.status === 400 || response.status === 403) return null;
-            } catch { /* try once more */ } finally { clearTimeout(timer); }
+            } catch (error) { if (error && error.name === "AbortError") return null; /* quick network error: try once more */ } finally { clearTimeout(timer); }
             await new Promise(r => setTimeout(r, 400));
         }
         return null;
@@ -1556,6 +1591,7 @@ function initializeDashboard(initialAccount) {
             }
             editReplace = null;
             refreshChat();
+            requestAnimationFrame(() => { if (chatUi) chatUi.log.scrollTop = chatUi.log.scrollHeight; });
         }
     }
     async function processUserText(text) {
@@ -1591,15 +1627,21 @@ function initializeDashboard(initialAccount) {
             return;
         }
         pendingAdd = null;
+        // An answer to "why didn't you finish it?" is analysed on the phone itself, so the reply is instant.
+        if (active && looksLikeReason(text)) {
+            chatBusy = true; chatTyping = true; refreshChat();
+            await new Promise(r => setTimeout(r, 450));
+            chatBusy = false; chatTyping = false;
+            recordReason(active, text);
+            addChatMessage("bot", reasonReply(active, text));
+            offerReschedule(active);
+            return;
+        }
         chatBusy = true; chatTyping = true; refreshChat();
         const result = await askAssistant(active);
         chatBusy = false; chatTyping = false;
         if (!result || result.notConfigured) {
-            if (active && looksLikeReason(text)) {
-                recordReason(active, text);
-                addChatMessage("bot", reasonReply(active, text));
-                askNextMissed();
-            } else addChatMessage("bot", localBrain(text, !result));
+            addChatMessage("bot", localBrain(text, !result));
             return;
         }
         const removals = result.actions.filter(a => a && a.type === "remove_task" && ((typeof a.text === "string" && a.text.trim()) || dayIds.includes((a.days || [])[0])));
@@ -1620,7 +1662,7 @@ function initializeDashboard(initialAccount) {
         const active = activeMissed();
         const showPopup = !!active && chatUi.panel.hidden && !chatPopupDismissed;
         chatUi.popup.hidden = !showPopup;
-        if (showPopup) chatUi.popupText.textContent = `Was something stopping you from finishing “${active.text}” ${dayWord(active.day)}? Tap to tell me.`;
+        if (showPopup) chatUi.popupText.textContent = `“${active.text}” was unfinished ${dayWord(active.day)}. Tap to tell me why.`;
         const log = chatUi.log, stick = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
         log.replaceChildren();
         readChat().forEach(message => {
@@ -1634,7 +1676,7 @@ function initializeDashboard(initialAccount) {
                 area.addEventListener("input", () => { editDraft = area.value; fit(); });
                 area.addEventListener("keydown", event => {
                     if (event.key === "Escape") { event.stopPropagation(); cancelEdit(); }
-                    else if (event.key === "Enter" && !event.shiftKey && !event.isComposing && window.matchMedia("(pointer: fine)").matches) { event.preventDefault(); saveEdit(); }
+                    else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); area.blur(); saveEdit(); }
                 });
                 const row = document.createElement("div"); row.className = "chat-edit-actions";
                 const save = document.createElement("button"); save.type = "button"; save.className = "chat-edit-save"; save.textContent = "Save"; save.addEventListener("click", saveEdit);
@@ -1654,7 +1696,7 @@ function initializeDashboard(initialAccount) {
                     const b = document.createElement("button");
                     b.type = "button"; b.className = "chat-choice"; b.textContent = choice.label;
                     if (message.chosen) { b.disabled = true; if (message.chosen === choice.list) b.classList.add("picked"); }
-                    else b.addEventListener("click", () => message.removeMatches ? chooseRemove(message, choice) : chooseList(message, choice));
+                    else b.addEventListener("click", () => message.removeMatches ? chooseRemove(message, choice) : message.reschedule ? chooseReschedule(message, choice) : chooseList(message, choice));
                     row.appendChild(b);
                 });
                 log.appendChild(row);
@@ -1690,7 +1732,7 @@ function initializeDashboard(initialAccount) {
         chatUi.fab.setAttribute("aria-expanded", "true");
         fitChatToViewport();
         refreshChat(); autosizeChat();
-        setTimeout(() => chatUi.input.focus({ preventScroll: true }), 50);
+        if (window.matchMedia("(pointer: fine)").matches) setTimeout(() => chatUi.input.focus({ preventScroll: true }), 50);
     }
     function closeChat() {
         if (!chatUi) return;
@@ -1830,7 +1872,7 @@ function initializeDashboard(initialAccount) {
                 const heard = chatUi.input.value.trim().replace(/\s+/g, " ");
                 if (!heard) { if (failed && failed !== "aborted") showToast("I didn't catch that. Tap the mic and speak again.", "!"); return; }
                 chatUi.input.value = heard; autosizeChat();
-                chatUi.input.focus({ preventScroll: true });
+                if (window.matchMedia("(pointer: fine)").matches) chatUi.input.focus({ preventScroll: true });
             };
             try { recognition = rec; rec.start(); mic.classList.add("listening"); mic.setAttribute("aria-pressed", "true"); }
             catch { recognition = null; }
@@ -1870,14 +1912,14 @@ function initializeDashboard(initialAccount) {
             if (!text || chatBusy) return;
             stopVoice();
             chatUi.input.value = ""; autosizeChat();
+            chatUi.input.blur();   // closes the phone keyboard; tapping the box opens it again
             handleUserReply(text);
-            chatUi.input.focus({ preventScroll: true });
         });
         setupMessageMenu();
         chatUi.input.addEventListener("input", autosizeChat);
         chatUi.input.addEventListener("keydown", event => {
             // On a computer Enter sends and Shift+Enter makes a new line. On a phone Enter makes a new line.
-            if (event.key === "Enter" && !event.shiftKey && !event.isComposing && window.matchMedia("(pointer: fine)").matches) { event.preventDefault(); chatPanel.querySelector("#chatForm").requestSubmit(); }
+            if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); chatPanel.querySelector("#chatForm").requestSubmit(); }
         });
         document.addEventListener("keydown", event => { if (event.key === "Escape" && !chatUi.panel.hidden) closeChat(); });
         refreshChat();
@@ -2025,7 +2067,7 @@ function initializeDashboard(initialAccount) {
     const dailyRolledAtLoad = rolloverDaily();
     storageKey = activeListKey();
     loadTasks();
-    const resetHappened = selectedView === 'daily' ? dailyRolledAtLoad : resetForNewDay(false);
+    const resetHappened = dailyRolledAtLoad || (selectedView !== 'daily' && resetForNewDay(false));
     resetWeekdayTasksForToday();
     const testResetButton = $("testDailyReset");
     const undoResetButton = $("undoDailyReset");
@@ -2111,7 +2153,7 @@ function initializeDashboard(initialAccount) {
     if (resetHappened) showToast(`New day, ${username}! Your tasks are fresh again. Let's go! 💪`, "💪", 4500);
     repairPastPlanned();
     purgeExpiredOneTime();
-    setInterval(() => { todayId = ['sun','mon','tue','wed','thu','fri','sat'][appNow().getDay()]; renderTaskViewSelectors(); const rolled = rolloverDaily(); if (rolled && selectedView === 'daily') { loadTasks(); renderTasks(); showToast(`New day, ${username}! Your tasks are fresh again. Let's go! 💪`, "💪", 4500); } else if (selectedView !== 'daily') resetForNewDay(true); resetWeekdayTasksForToday(); purgeExpiredOneTime(); }, 30000);
+    setInterval(() => { todayId = ['sun','mon','tue','wed','thu','fri','sat'][appNow().getDay()]; renderTaskViewSelectors(); const rolled = rolloverDaily(); if (rolled) { storageKey = activeListKey(); loadTasks(); renderTasks(); renderDailyProgress(); showToast(`New day, ${username}! Your tasks are fresh again. Let's go! 💪`, "💪", 4500); } resetWeekdayTasksForToday(); purgeExpiredOneTime(); }, 30000);
     setInterval(checkTaskTimers, 1000);
     // Notification permission banner (must be tapped by the user), birthday greeting, today's reminders.
     function setupNotifications() {
