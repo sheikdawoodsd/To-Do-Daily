@@ -66,3 +66,17 @@ OLLAMA_API_KEY (sensitive), OLLAMA_MODEL (default gpt-oss:20b). GEMINI_API_KEY i
 - At the new cycle the bot asks only about what was left unfinished yesterday, once per task and date: "“hi” was unfinished yesterday. Can I know the reason, why didn't you finish it?"
 - Your answer gets an instant reply, then Reschedule / Cancel buttons. Reschedule asks for a day and adds a one-time copy; Cancel changes nothing.
 - Send with Enter (typed or by voice): the keyboard closes and the reply is in view. Tap the box to type again.
+
+## Follow-ups ("it" / "that")
+1. `add task hi for Saturday` then (any time within 6 hours, even after reload) `remove it` → "Done! I removed “hi” from Saturday…"
+2. `remove it` again → "“hi” is already removed."
+3. `move it to Sunday`, `rename it to X`, `mark it as done`, `make it a daily task`, `move it to first position`, `show me that task` act on the last task.
+4. If the last message created several different tasks, the bot asks which one you mean; unrelated tasks are never touched.
+5. `change its time to 5 pm` → the bot says time changes are done with the clock icon (not supported from chat).
+
+## Failures
+- If no AI provider answers, the bot says so honestly with a Retry button. It never sends a made-up answer.
+- "Why did I miss today's task?" is answered from today's task list and saved reasons.
+
+## Microphone
+- Asked only when the mic button is tapped. If the browser says it is blocked, the bot explains how to turn it on. The camera is never used.
