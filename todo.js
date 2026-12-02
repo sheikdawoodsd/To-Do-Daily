@@ -1311,8 +1311,19 @@ function initializeDashboard(initialAccount) {
         const upcoming = reminders.filter(r => r.timestamp > Date.now() - 24 * 3600 * 1000).sort((a, b) => a.timestamp - b.timestamp).slice(0, 25)
             .map(r => ({ title: String(r.title).slice(0, 100), when: new Date(r.timestamp).toLocaleString("en-US", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit" }), inDays: Math.round((r.timestamp - Date.now()) / 86400000), past: r.timestamp < Date.now() }));
         const missedHistory = readMissed().slice(-15).map(m => ({ task: m.text.slice(0, 100), day: m.day, reason: m.reason ? String(m.reason).slice(0, 150) : null }));
+        const todayKeyNow = dateKey(appNow()), todayIdNow = dayIds[(appNow().getDay() + 6) % 7];
+        const todayTasks = [
+            ...dailyOnly.map(t => ({ text: t.text.slice(0, 100), done: !!t.completed, list: "Daily Progress" })),
+            ...planOnly.map(t => ({ text: t.text.slice(0, 100), done: !!t.completed, list: "Today's plan" })),
+            ...readTaskArray(`${weekTasksKey}_${todayIdNow}`).filter(t => !t.onDate || t.onDate === todayKeyNow).map(t => ({ text: t.text.slice(0, 100), done: !!t.completed, list: dayNames[todayIdNow] }))
+        ].slice(0, 60);
+        const yest = appNow(); yest.setDate(yest.getDate() - 1);
+        const recent = recentMatches();
         return {
             name: username,
+            recentTasks: recent.alive.map(m => ({ text: m.text.slice(0, 100), where: m.label })),
+            recentlyRemoved: recent.gone.slice(0, 3),
+            todayTasks, yesterday: niceDay(dateKey(yest)),
             now: now.toLocaleString("en-US", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit" }),
             today: todayKey, todayName: niceDay(todayKey), dayStartsAt: "4 AM",
             todayStats: { dailyDone: dailyOnly.filter(t => t.completed).length, dailyTotal: dailyOnly.length, planDone: planOnly.filter(t => t.completed).length, planTotal: planOnly.length },
@@ -1325,25 +1336,38 @@ function initializeDashboard(initialAccount) {
         };
     }
     async function askAssistant(active) {
-        const messages = readChat().slice(-12).map(m => ({ role: m.role === "bot" ? "assistant" : "user", content: String(m.text).slice(0, 800) }));
+        const messages = readChat().filter(m => !m.isError).slice(-12).map(m => ({ role: m.role === "bot" ? "assistant" : "user", content: String(m.text).slice(0, 800) }));
         const body = JSON.stringify({ messages, context: chatContext(active) });
         for (let attempt = 0; attempt < 2; attempt++) {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), attempt ? 12000 : 25000);
+            const timer = setTimeout(() => controller.abort(), 28000);
             try {
                 const response = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body, signal: controller.signal });
                 if (response.status === 503) return { notConfigured: true };
                 if (response.ok) {
                     const data = await response.json();
                     if (data && typeof data.reply === "string" && data.reply.trim()) return { reply: data.reply.trim(), actions: Array.isArray(data.actions) ? data.actions.slice(0, 5) : [], reasonGiven: data.reasonGiven === true, askList: typeof data.askList === "string" ? data.askList.trim().slice(0, 200) : "" };
-                } else if (response.status === 400 || response.status === 403) return null;
-            } catch (error) { if (error && error.name === "AbortError") return null; /* quick network error: try once more */ } finally { clearTimeout(timer); }
-            await new Promise(r => setTimeout(r, 400));
+                    return { failed: "empty" };
+                }
+                return { failed: response.status === 429 ? "rate" : "busy" };   // server already tried every provider: do not wait twice
+            } catch (error) {
+                if (error && error.name === "AbortError") return { failed: "timeout" };
+                if (attempt === 0 && navigator.onLine !== false) { await new Promise(r => setTimeout(r, 500)); continue; }
+                return { failed: "offline" };
+            } finally { clearTimeout(timer); }
         }
-        return null;
+        return { failed: "offline" };
     }
     // Task changes the assistant asks for. Each one is checked here before anything is saved.
+    let lastMade = [];
     function applyChatActions(actions) {
+        const before = createdRefs; createdRefs = [];
+        let notes;
+        try { notes = applyChatActionsCore(actions); }
+        finally { lastMade = createdRefs; createdRefs = before.concat(lastMade); if (lastMade.length) rememberTasks(lastMade); }
+        return notes;
+    }
+    function applyChatActionsCore(actions) {
         const notes = [];
         let changed = false;
         const clean = v => typeof v === "string" ? v.trim().replace(/\s+/g, " ").slice(0, 200) : "";
@@ -1431,9 +1455,10 @@ function initializeDashboard(initialAccount) {
                 if (found.length !== 1) notes.push(found.length ? `I found ${found.length} tasks like “${text}”. Please tell me which one you mean.` : `I couldn't find “${text}”.`);
                 else {
                     const before = notes.length, old = found[0];
-                    createdRefs = [];
+                    const prior = createdRefs; createdRefs = [];
                     doAdd({ ...action, text: old.text }, old.text);
-                    if (createdRefs.length) { removeMatch(old); changed = true; }
+                    const fresh = createdRefs; createdRefs = prior.concat(fresh);
+                    if (fresh.length) { removeMatch(old); changed = true; }
                     else if (notes.length === before) notes.push("I couldn't move that task.");
                 }
             } else if (action.type === "complete_task") {
@@ -1523,8 +1548,8 @@ function initializeDashboard(initialAccount) {
         return body.length <= 200 && !/^(all|everything|chat|history|messages?)\b/i.test(body) ? { text: body, day } : null;
     }
     // Built-in answers used when the AI service is not connected, so the bot never goes silent.
-    function localBrain(text, networkIssue) {
-        if (/[\u0B80-\u0BFF]/.test(text)) return `Hello ${username}! 😊 I\u2019m your To Do Daily chat bot. My AI connection isn\u2019t switched on yet, but I can still add tasks. Try saying \u201cadd task drink water in daily progress\u201d.`;
+    function localBrain(text) {
+        if (/[\u0B80-\u0BFF]/.test(text)) return "";
         const t = text.toLowerCase().replace(/[^a-z0-9\s']/g, " ").replace(/\s+/g, " ").trim();
         const has = re => re.test(t);
         if (has(/\b(your name|who are you|what are you|ur name)\b/)) return "I'm your To Do Daily chat bot. You can ask me any question! 😊";
@@ -1535,8 +1560,7 @@ function initializeDashboard(initialAccount) {
         if (has(/\bwhat('s| is)? (the )?time\b/)) return `It's ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} right now.`;
         if (has(/\b(date|day) (is it|today)|today's date|what day\b/)) return `Today is ${new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" })}.`;
         if (has(/\b(what can you do|help)\b/)) return "I can add tasks to Daily Progress, Today's plan, Weekdays or Weekend (even at a position like first or 2nd), move them, cheer you on, and ask why a task was missed. Just tell me what you need! 😊";
-        if (networkIssue) return "Hmm, I'm a little slow right now 😅 Please send that once more and I'll answer straight away.";
-        return `I'm here to help you with your tasks and plans, ${username}! 😊 Try saying “add task read a book in daily progress”, “add task call mom to today's plan”, or ask me what time it is.`;
+        return "";
     }
     let pendingAdd = null;
     const LIST_WORDS = "daily progress|today'?s plan|plan for today|my plan for today|my plan|daily task|daily|week ?days?|weekend";
@@ -1576,6 +1600,168 @@ function initializeDashboard(initialAccount) {
         };
         return `${lines[kind]}${repeat} Thank you for your reply.`;
     }
+    // ---- Follow-ups: "remove it", "move that to Sunday" ----
+    // The last task(s) the chat created or acted on are remembered per user (chatState.lastTasks) for a few hours.
+    const RECENT_TTL = 6 * 3600 * 1000;
+    const isTaskKey = k => typeof k === "string" && (k === dailyStorageKey || k.startsWith(weekTasksKey + "_"));
+    function keyLabel(key, task) {
+        if (key === dailyStorageKey) return task && task.oneDay ? "Today's plan" : "Daily Progress";
+        const day = key.slice(key.lastIndexOf("_") + 1);
+        return (dayNames[day] || "that day") + (task && task.onDate ? ` (one time, ${niceDate(task.onDate)})` : "");
+    }
+    function rememberTasks(refs) {
+        const items = [];
+        (refs || []).forEach(ref => { if (!isTaskKey(ref.key)) return; const t = readTaskArray(ref.key).find(x => x.id === ref.id); if (t) items.push({ key: ref.key, id: ref.id, text: t.text }); });
+        if (!items.length) return;
+        const state = readChatState(); state.lastTasks = { ts: Date.now(), items: items.slice(0, 12) };
+        writeJson(chatStateKey, state);
+    }
+    function recentMatches() {
+        const out = { alive: [], gone: [] };
+        let items = [];
+        const recent = readChatState().lastTasks;
+        if (recent && Array.isArray(recent.items) && Date.now() - (recent.ts || 0) < RECENT_TTL) items = recent.items;
+        else {
+            const last = readChat().slice().reverse().find(m => m.role === "user" && Array.isArray(m.created) && m.created.length && Date.now() - (m.ts || 0) < RECENT_TTL);
+            if (last) items = last.created.map(r => ({ key: r.key, id: r.id, text: "" }));
+        }
+        const groups = new Map();
+        items.forEach(it => {
+            const t = isTaskKey(it.key) ? readTaskArray(it.key).find(x => x.id === it.id) : null;
+            if (!t) { const n = it.text || "that task"; if (!out.gone.includes(n)) out.gone.push(n); return; }
+            const k = t.text.toLowerCase();
+            if (!groups.has(k)) groups.set(k, { text: t.text, labels: [], refs: [] });
+            const g = groups.get(k); g.refs.push({ key: it.key, id: it.id }); g.labels.push(keyLabel(it.key, t));
+        });
+        groups.forEach(g => out.alive.push({ text: g.text, refs: g.refs, label: g.labels.join(", ") }));
+        return out;
+    }
+    const REF = "(?:it|that|this|that task|this task|the task|that one|this one|the last task|the last one|the same task)";
+    function parseFollowUp(text) {
+        const t = text.trim().replace(/[.!]+$/, "").replace(/^(?:please|pls|ok|okay|hey|then|now|and|also)[\s,]+/i, "").replace(/\s+(?:please|pls|now)$/i, "").trim();
+        const R = s => new RegExp(s, "i");
+        let m;
+        if (R(`^(?:remove|delete|erase|cancel|drop|get rid of|take off|clear)\\s+${REF}(?:\\s+task)?$`).test(t)) return { op: "remove" };
+        if (R(`^(?:mark\\s+${REF}\\s+(?:as\\s+)?(?:done|completed?|finished)|(?:complete|finish|tick|check)\\s+${REF}|${REF}\\s+is\\s+(?:done|completed|finished))$`).test(t)) return { op: "complete" };
+        if (R(`^(?:show|open|find|where is|what is|tell me about)\\s+(?:me\\s+)?${REF}$`).test(t)) return { op: "show" };
+        if (R(`^make\\s+${REF}\\s+(?:a\\s+)?(?:daily|every\\s?day|everyday)(?:\\s+task)?$`).test(t)) return { op: "daily" };
+        m = t.match(R(`^(?:rename|call)\\s+${REF}\\s+(?:to|as)\\s+(.+)$`)) || t.match(R(`^(?:change|set|update)\\s+(?:its|the)\\s+(?:name|title|text)\\s+to\\s+(.+)$`)) || t.match(R(`^change\\s+${REF}\\s+name\\s+to\\s+(.+)$`));
+        if (m) return { op: "rename", text: m[1].trim().slice(0, 200) };
+        if (R(`^(?:change|set|update|edit)\\s+(?:its|the|that|this)\\s+time\\b`).test(t)) return { op: "time" };
+        m = t.match(R(`^(?:move|put|set)\\s+${REF}\\s+(?:to\\s+)?(?:the\\s+)?${POS_TOKEN}(?:\\s+(?:position|place|spot))?$`));
+        if (m) { const position = positionFrom(m[1]); if (position !== null) return { op: "position", position }; }
+        m = t.match(R(`^(?:change|move|shift|reschedule|postpone|push|put|set)\\s+${REF}\\s+(?:to|for|on|till|until|into)\\s+(.+)$`));
+        if (m) {
+            const body = m[1].trim();
+            if (/\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\bo'?clock\b/i.test(body)) return { op: "time" };
+            const parsed = parseSchedule("task on " + body);
+            return { op: "move", sched: parsed ? parsed.sched : null };
+        }
+        return null;
+    }
+    function completeMatch(match) {
+        let done = 0, already = 0;
+        match.refs.forEach(ref => {
+            const list = readTaskArray(ref.key), task = list.find(t => t.id === ref.id);
+            if (!task) return;
+            if (task.completed) { already++; return; }
+            task.completed = true; task.completedAt = Date.now();
+            if (Number.isFinite(Number(task.scheduledAt))) task.timeNotified = true;
+            if (task.alarm) task.alarmCancelledDate = dateKey(new Date());
+            if (writeJson(ref.key, list)) { done++; try { recordDailyCompletion(task, true); } catch {} }
+        });
+        if (done) { storageKey = activeListKey(); loadTasks(); renderTasks(); try { renderDailyProgress(); } catch {} }
+        return { done, already };
+    }
+    function doFollowUp(fu, match) {
+        const name = `“${match.text}”`, where = match.label;
+        const say = t => addChatMessage("bot", t);
+        if (fu.op === "remove") { say(removeMatch(match) ? `Done! 🗑️ I removed ${name} from ${where}.` : `I couldn't remove ${name}. Please try again.`); return; }
+        if (fu.op === "show") {
+            const first = readTaskArray(match.refs[0].key).find(t => t.id === match.refs[0].id);
+            say(`Here it is: ${name} is on ${where}${first && first.completed ? " and it's already done ✅" : ", not done yet"}.`); rememberTasks(match.refs); return;
+        }
+        if (fu.op === "complete") {
+            const r = completeMatch(match);
+            say(r.done ? `Done! ✅ I marked ${name} as completed (${where}).` : r.already ? `${name} is already marked as completed.` : `I couldn't find ${name} any more.`); rememberTasks(match.refs); return;
+        }
+        if (fu.op === "rename") {
+            const clean = String(fu.text || "").replace(/\s+/g, " ").trim();
+            if (!clean) { say("What should the new name be?"); return; }
+            let renamed = 0, dup = false;
+            match.refs.forEach(ref => {
+                const list = readTaskArray(ref.key), task = list.find(t => t.id === ref.id);
+                if (!task) return;
+                if (list.some(t => t.id !== task.id && t.text.toLowerCase() === clean.toLowerCase() && !!t.oneDay === !!task.oneDay && (t.onDate || null) === (task.onDate || null))) { dup = true; return; }
+                task.text = clean; if (writeJson(ref.key, list)) renamed++;
+            });
+            if (renamed) { storageKey = activeListKey(); loadTasks(); renderTasks(); }
+            say(renamed ? `Done! ✏️ I renamed ${name} to “${clean}”.` : dup ? `There is already a task called “${clean}” there, so I changed nothing.` : `I couldn't rename ${name}.`); rememberTasks(match.refs); return;
+        }
+        if (fu.op === "time") { say(`I can't change a task's time from chat yet. Tap the clock icon next to ${name} in your list to set or change it. 🕒`); return; }
+        if (fu.op === "position") {
+            const key = match.refs[0].key, day = key.slice(key.lastIndexOf("_") + 1);
+            const list = key === dailyStorageKey ? "daily" : dayIds.indexOf(day) < 5 ? "weekdays" : "weekend";
+            const notes = applyChatActions([{ type: "move_task", text: match.text, list, position: fu.position }]);
+            say(notes.length ? notes.map(n => "✓ " + n).join("\n") : "I couldn't move that."); return;
+        }
+        if (fu.op === "daily") {
+            if (match.refs.every(r => r.key === dailyStorageKey) && !readTaskArray(dailyStorageKey).find(t => t.id === match.refs[0].id)?.oneDay) { say(`${name} is already a daily task.`); return; }
+            const notes = applyChatActions([{ type: "add_task", text: match.text, list: "daily" }]);
+            if (lastMade.length) { removeMatch(match); say(`Done! 🎉 ${name} is now a daily task (every day) and I removed the old copy from ${where}.`); }
+            else say(notes.join("\n") || "I couldn't change that."); return;
+        }
+        if (fu.op === "move") {
+            if (!fu.sched) { say(`Which day should I move ${name} to? For example: “move it to Sunday” or “move it to tomorrow”.`); return; }
+            const notes = applyChatActions([{ type: "add_task", text: match.text, ...scheduleToAction(fu.sched) }]);
+            if (lastMade.length) { removeMatch(match); say(`Done! 🎉 I moved ${name} from ${where}.\n${notes.map(n => "✓ " + n).join("\n")}`); }
+            else say(notes.length ? `I didn't move it. ${notes.join(" ")}` : "I couldn't move that.");
+        }
+    }
+    function runFollowUp(fu, active) {
+        let { alive, gone } = recentMatches();
+        if (!alive.length && !gone.length && active) alive = findTasksByText(active.text).map(m => ({ text: m.text, refs: m.refs, label: m.label }));
+        if (!alive.length) {
+            if (gone.length) addChatMessage("bot", fu.op === "remove" ? `“${gone[0]}” is already removed. ✅ Nothing else was changed.` : `I can't find “${gone[0]}” any more, it was probably removed already.`);
+            else addChatMessage("bot", "I'm not sure which task you mean yet. 🤔 Tell me a few words from it, for example “remove gym” or “mark gym as done”.");
+            return;
+        }
+        if (alive.length === 1) { doFollowUp(fu, alive[0]); return; }
+        const list = readChat();
+        const picks = alive.slice(0, 4);
+        list.push({ id: makeId(), role: "bot", text: "You added more than one task a moment ago. Which one do you mean?", ts: Date.now(),
+            choices: [...picks.map((m, i) => ({ label: `${m.text.slice(0, 28)} (${m.label.slice(0, 24)})`, list: "fu" + i })), { label: "Cancel", list: "no" }], followUp: { fu, matches: picks } });
+        writeJson(chatKey, list.slice(-200));
+        refreshChat();
+    }
+    function chooseFollowUp(message, choice) {
+        updateChatMessage(message.id, { chosen: choice.list });
+        if (choice.list === "no") { addChatMessage("bot", "Okay, I left everything as it is. 😊"); return; }
+        const match = message.followUp.matches[Number(choice.list.slice(2))];
+        if (!match) { addChatMessage("bot", "I couldn't find that task any more."); return; }
+        doFollowUp(message.followUp.fu, match);
+    }
+    // The AI could not answer: say so honestly and offer Retry. Nothing is guessed.
+    function smallTalkOnly(text) { return localBrain(text); }
+    function showAiFailure(text, result) {
+        const quick = smallTalkOnly(text);
+        if (quick) { addChatMessage("bot", quick); return; }
+        const list = readChat();
+        if (result && result.notConfigured) {
+            list.push({ id: makeId(), role: "bot", text: "The AI service isn't connected on this site yet (the server key is missing), so I can't answer that one. I can still add, move, remove and complete tasks.", ts: Date.now(), isError: true });
+        } else {
+            const why = { timeout: "the AI took too long to answer", offline: "I couldn't connect (please check your internet)", rate: "too many requests were sent at once", busy: "the AI service is busy or unavailable right now" }[(result && result.failed)] || "the AI service didn't send an answer";
+            list.push({ id: makeId(), role: "bot", text: `I couldn't get an answer just now: ${why}. I didn't want to guess, so nothing was made up. Tap Retry to ask again. 🙏`, ts: Date.now(), isError: true,
+                choices: [{ label: "Retry", list: "retry" }], retry: { text, userId: currentUserMsgId } });
+        }
+        writeJson(chatKey, list.slice(-200));
+        refreshChat();
+    }
+    function retryChat(message) {
+        updateChatMessage(message.id, { chosen: "retry" });
+        if (chatBusy || !message.retry) return;
+        handleUserReply(message.retry.text, message.retry.userId);
+    }
     async function handleUserReply(text, existingId) {
         if (chatBusy) return;
         const id = existingId || addChatMessage("user", text);
@@ -1597,6 +1783,8 @@ function initializeDashboard(initialAccount) {
     async function processUserText(text) {
         const active = activeMissed();
         if (/^(?:cancel|never mind|nevermind|forget it|stop)\b/i.test(text.trim()) && pendingAdd) { pendingAdd = null; addChatMessage("bot", "No problem, cancelled. 😊"); return; }
+        const follow = parseFollowUp(text);
+        if (follow && !(active && follow.op === "remove" && /^cancel/i.test(text.trim()))) { pendingAdd = null; runFollowUp(follow, active); return; }
         const move = parseMoveCommand(text);
         if (move && move.position !== null) {
             pendingAdd = null;
@@ -1640,10 +1828,7 @@ function initializeDashboard(initialAccount) {
         chatBusy = true; chatTyping = true; refreshChat();
         const result = await askAssistant(active);
         chatBusy = false; chatTyping = false;
-        if (!result || result.notConfigured) {
-            addChatMessage("bot", localBrain(text, !result));
-            return;
-        }
+        if (!result || result.failed || result.notConfigured) { showAiFailure(text, result); return; }
         const removals = result.actions.filter(a => a && a.type === "remove_task" && ((typeof a.text === "string" && a.text.trim()) || dayIds.includes((a.days || [])[0])));
         const notes = applyChatActions(result.actions.filter(a => !(a && a.type === "remove_task")));
         if (active && result.reasonGiven) recordReason(active, text);
@@ -1696,7 +1881,7 @@ function initializeDashboard(initialAccount) {
                     const b = document.createElement("button");
                     b.type = "button"; b.className = "chat-choice"; b.textContent = choice.label;
                     if (message.chosen) { b.disabled = true; if (message.chosen === choice.list) b.classList.add("picked"); }
-                    else b.addEventListener("click", () => message.removeMatches ? chooseRemove(message, choice) : message.reschedule ? chooseReschedule(message, choice) : chooseList(message, choice));
+                    else b.addEventListener("click", () => message.retry ? retryChat(message) : message.followUp ? chooseFollowUp(message, choice) : message.removeMatches ? chooseRemove(message, choice) : message.reschedule ? chooseReschedule(message, choice) : chooseList(message, choice));
                     row.appendChild(b);
                 });
                 log.appendChild(row);
@@ -1851,12 +2036,18 @@ function initializeDashboard(initialAccount) {
         let voiceLang = "en-IN", recognition = null;
         const paint = () => { langButton.textContent = voiceLang === "ta-IN" ? "தமிழ்" : "EN"; };
         paint();
+        let micState = "unknown";   // from the Permissions API where the browser has it; speech recognition itself asks once, only after a tap
+        try { if (navigator.permissions && navigator.permissions.query) navigator.permissions.query({ name: "microphone" }).then(s => { micState = s.state; s.onchange = () => { micState = s.state; }; }).catch(() => {}); } catch {}
+        const MIC_HELP = "The microphone is blocked for this site, so I can't hear you. \uD83C\uDFA4 To turn it on: on Android/Chrome tap the lock icon in the address bar \u2192 Permissions \u2192 Microphone \u2192 Allow. On iPhone open Settings \u2192 Apps \u2192 Safari \u2192 Microphone and choose Allow, then reload. I only use the microphone when you tap the mic button, and never the camera. You can type instead any time.";
+        document.addEventListener("visibilitychange", () => { if (document.hidden) stopVoice(); });
+        window.addEventListener("pagehide", () => stopVoice());
         let session = 0;
         stopVoice = () => { session++; if (recognition) { try { recognition.abort(); } catch {} recognition = null; } mic.classList.remove("listening"); mic.setAttribute("aria-pressed", "false"); };
         langButton.addEventListener("click", () => { voiceLang = voiceLang === "ta-IN" ? "en-IN" : "ta-IN"; try { localStorage.setItem(langKey, voiceLang); } catch {} paint(); if (recognition) recognition.stop(); });
         mic.addEventListener("click", () => {
             if (recognition) { try { recognition.stop(); } catch { try { recognition.abort(); } catch {} recognition = null; mic.classList.remove("listening"); } return; }
             if (!Recognition) { addChatMessage("bot", "Voice input isn't supported in this browser. You can use the microphone on your keyboard, or open the app in Chrome or Safari."); return; }
+            if (micState === "denied") { addChatMessage("bot", MIC_HELP); return; }
             let failed = "";
             const mine = ++session;
             const base = chatUi.input.value.trim();
@@ -1868,7 +2059,7 @@ function initializeDashboard(initialAccount) {
             rec.onend = () => {
                 if (mine !== session) return;
                 recognition = null; mic.classList.remove("listening"); mic.setAttribute("aria-pressed", "false");
-                if (failed === "not-allowed" || failed === "service-not-allowed") { addChatMessage("bot", "I need microphone permission to hear you. Please allow the microphone for this site and try again."); return; }
+                if (failed === "not-allowed" || failed === "service-not-allowed") { micState = "denied"; addChatMessage("bot", MIC_HELP); return; }
                 const heard = chatUi.input.value.trim().replace(/\s+/g, " ");
                 if (!heard) { if (failed && failed !== "aborted") showToast("I didn't catch that. Tap the mic and speak again.", "!"); return; }
                 chatUi.input.value = heard; autosizeChat();
