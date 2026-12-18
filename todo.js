@@ -1104,10 +1104,10 @@ function initializeDashboard(initialAccount) {
         writeJson(missedKey, list.slice(-100));
     }
     function unansweredCount() { return readMissed().filter(m => m.reason === null).length; }
-    function addChatMessage(role, text) {
+    function addChatMessage(role, text, extra) {
         const list = readChat();
         const id = makeId();
-        list.push({ id, role, text, ts: Date.now() });
+        list.push({ id, role, text, ts: Date.now(), ...(extra || {}) });
         writeJson(chatKey, list.slice(-200));
         refreshChat();
         return id;
@@ -1190,35 +1190,72 @@ function initializeDashboard(initialAccount) {
         });
         if (changed) { askNextMissed(); if (selectedView !== "daily") { storageKey = activeListKey(); loadTasks(); renderTasks(); } }
     }
-    // After a reason: ask what to do. Nothing is changed unless the user taps Reschedule and picks a day.
+    // After a reason: first the feedback, then "Would you like to reschedule it?". Nothing changes unless the user agrees and names a day.
+    function setFlow(flow) { const s = readChatState(); if (flow) s.rf = { ...flow, ts: Date.now() }; else delete s.rf; writeJson(chatStateKey, s); }
     function offerReschedule(missed) {
         const list = readChat();
         list.push({ id: makeId(), role: "bot", text: "Would you like to reschedule it?", ts: Date.now(),
             choices: [{ label: "Reschedule", list: "rs" }, { label: "Cancel", list: "cancel" }], reschedule: { task: missed.text } });
         writeJson(chatKey, list.slice(-200));
+        setFlow({ task: missed.text, stage: "confirm" });
         refreshChat();
+    }
+    function askRescheduleDay(task) {
+        const options = [{ label: "Daily task", list: "when:daily" }, { label: "Today", list: "when:today" }];
+        for (let i = 1; i <= 6; i++) {
+            const d = appNow(); d.setDate(d.getDate() + i);
+            const id = dayIds[(d.getDay() + 6) % 7];
+            options.push({ label: i === 1 ? "Tomorrow" : d.toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short" }), list: `when:${id}:${i === 1 ? "tomorrow" : "-"}` });
+        }
+        options.push({ label: "Cancel", list: "cancel" });
+        const list = readChat();
+        list.push({ id: makeId(), role: "bot", text: "Which day should I move it to? Tap one, or type a day like \u201cSunday\u201d, \u201ctomorrow\u201d or \u201cdaily task\u201d.", ts: Date.now(), choices: options, reschedule: { task } });
+        writeJson(chatKey, list.slice(-200));
+        setFlow({ task, stage: "day" });
+        refreshChat();
+    }
+    function cancelReschedule() {
+        setFlow(null);
+        addChatMessage("bot", "Okay, cancelled. I won't reschedule it. Please try to finish it next time. \uD83D\uDCAA");
+        askNextMissed();
+    }
+    function finishReschedule(task, sched) {
+        setFlow(null);
+        const notes = applyChatActions([{ type: "add_task", text: task, ...scheduleToAction(sched) }]);
+        addChatMessage("bot", notes.length ? `Done! \uD83C\uDF89\n${notes.map(n => "\u2713 " + n).join("\n")}` : "I couldn't reschedule that. Please try again.");
+        askNextMissed();
+    }
+    function parseWhen(text) {
+        const body = text.trim().replace(/[.!?]+$/, "").replace(/^(?:please\s+)?(?:move it |put it |add it |make it |reschedule it |schedule it )?(?:to|on|for|as|in)?\s*(?:the\s+)?/i, "");
+        const parsed = parseSchedule("task on " + body);
+        return parsed ? parsed.sched : null;
+    }
+    // Typed answers while the Reschedule question is open. Returns true when the message was used.
+    async function handleRescheduleText(text) {
+        const flow = readChatState().rf;
+        if (!flow || Date.now() - (flow.ts || 0) > 6 * 3600 * 1000) return false;
+        const t = text.trim();
+        const answerLike = t.length < 60 && (looksLikeReason(t) || /^(?:please\s+)?(?:move|put|reschedule|schedule|add|make)\s+(?:it|that|this)\b/i.test(t));
+        if (!answerLike) return false;   // a command or a question is handled normally
+        if (t.length <= 25 && /^(?:no|nope|nah|cancel|never mind|nevermind|leave it|skip|don'?t)\b/i.test(t)) { cancelReschedule(); return true; }
+        const sched = parseWhen(t);
+        if (sched) { finishReschedule(flow.task, sched); return true; }
+        if (flow.stage === "confirm") {
+            if (/^(?:yes|yeah|yep|yup|ok|okay|sure|reschedule|please|do it|go ahead)\b/i.test(t)) { askRescheduleDay(flow.task); return true; }
+            return false;
+        }
+        addChatMessage("bot", "Which day should I add it to? Say a day like \u201cSunday\u201d, \u201ctomorrow\u201d, \u201ctoday\u201d or \u201cdaily task\u201d, or say cancel."); return true;
+        return false;
     }
     function chooseReschedule(message, choice) {
         updateChatMessage(message.id, { chosen: choice.list });
-        if (choice.list === "cancel") { addChatMessage("bot", "No problem, I'll leave it as it is. You've got this! 💪"); askNextMissed(); return; }
-        if (choice.list === "rs") {
-            const options = [];
-            for (let i = 1; i <= 6; i++) {
-                const d = appNow(); d.setDate(d.getDate() + i);
-                const id = dayIds[(d.getDay() + 6) % 7];
-                options.push({ label: i === 1 ? "Tomorrow" : d.toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short" }), list: `day:${id}:${i === 1 ? "tomorrow" : "-"}` });
-            }
-            options.push({ label: "Cancel", list: "cancel" });
-            const list = readChat();
-            list.push({ id: makeId(), role: "bot", text: "Which day should I move it to?", ts: Date.now(), choices: options, reschedule: message.reschedule });
-            writeJson(chatKey, list.slice(-200));
-            refreshChat();
-            return;
-        }
+        const task = message.reschedule.task;
+        if (choice.list === "cancel") { cancelReschedule(); return; }
+        if (choice.list === "rs") { askRescheduleDay(task); return; }
         const [, dayId, week] = choice.list.split(":");
-        const notes = applyChatActions([{ type: "add_task", text: message.reschedule.task, days: [dayId], recurrence: "once", week: week === "tomorrow" ? "tomorrow" : undefined }]);
-        addChatMessage("bot", notes.length ? `Done! 🎉\n${notes.map(n => "✓ " + n).join("\n")}` : "I couldn't reschedule that. Please try again.");
-        askNextMissed();
+        if (dayId === "daily") finishReschedule(task, { kind: "daily" });
+        else if (dayId === "today") finishReschedule(task, { kind: "today" });
+        else finishReschedule(task, { kind: "days", days: [dayId], recurrence: "once", week: week === "tomorrow" ? "tomorrow" : null });
     }
     function askWhereToAdd(taskText, lead, position) {
         const list = readChat();
@@ -1278,7 +1315,7 @@ function initializeDashboard(initialAccount) {
         if (!next) { if (state.activeId) { delete state.activeId; writeJson(chatStateKey, state); } refreshChat(); return; }
         next.asked = true; writeJson(missedKey, list);
         state.activeId = next.id; writeJson(chatStateKey, state);
-        addChatMessage("bot", `Hey ${username}, “${next.text}” was unfinished ${dayWord(next.day)}. Can I know the reason, why didn't you finish it? 🙂`);
+        addChatMessage("bot", `Hey ${username}, “${next.text}” was unfinished ${dayWord(next.day)}. Can I know the reason, why didn't you finish it? 🙂`, { missedId: next.id });
         notifyBrowser("TO DO Daily", `“${next.text}” was unfinished ${dayWord(next.day)}. Tap to tell me why.`, `missed-${next.id}`);
         chatPopupDismissed = false;
     }
@@ -1289,8 +1326,8 @@ function initializeDashboard(initialAccount) {
     }
     function recordReason(active, text) {
         const list = readMissed(), entry = list.find(m => m.id === active.id);
-        if (entry) { entry.reason = text; entry.answeredAt = Date.now(); writeJson(missedKey, list); }
-        const state = readChatState(); delete state.activeId; writeJson(chatStateKey, state);
+        if (entry) { entry.reason = text; entry.answeredAt = Date.now(); entry.kind = classifyReason(text); writeJson(missedKey, list); }
+        const state = readChatState(); if (state.activeId === active.id) delete state.activeId; writeJson(chatStateKey, state);
     }
     function chatContext(active) {
         const brief = list => list.slice(0, 40).map((t, i) => ({ n: i + 1, text: t.text.slice(0, 120), done: t.completed, todayOnly: !!t.oneDay }));
@@ -1336,7 +1373,7 @@ function initializeDashboard(initialAccount) {
         };
     }
     async function askAssistant(active) {
-        const messages = readChat().filter(m => !m.isError).slice(-12).map(m => ({ role: m.role === "bot" ? "assistant" : "user", content: String(m.text).slice(0, 800) }));
+        const messages = readChat().filter(m => !m.isError).slice(-12).map(m => ({ role: m.role === "bot" ? "assistant" : "user", content: (m.replyTo ? `(replying to ${m.replyTo.role === "bot" ? "the assistant's message" : "their own message"}: "${String(m.replyTo.text).slice(0, 100)}") ` : "") + String(m.text).slice(0, 800) }));
         const body = JSON.stringify({ messages, context: chatContext(active) });
         for (let attempt = 0; attempt < 2; attempt++) {
             const controller = new AbortController();
@@ -1577,28 +1614,42 @@ function initializeDashboard(initialAccount) {
         if (/\b(mom|mother|dad|father|parents?|family|sister|brother|grand(?:ma|pa|mother|father)|relatives?|function|wedding|guests?)\b/.test(t)) return "family";
         if (/\b(sick|ill|fever|cold|headache|pain|doctor|unwell|not feeling well|injur\w*|health)\b/.test(t)) return "health";
         if (/\b(professor|college|exam|lab|assignment|project|office|boss|meeting|work|class|urgent|deadline|submission)\b/.test(t)) return "work";
-        if (/\b(friends?|hanging|hang out|party|movie|outing|trip|went out|out with)\b/.test(t)) return "social";
+        if (/\b(friends?|buddies|hanging|hang out|party|movie|outing|games?)\b/.test(t)) return "social";
+        if (/\b(gone out|went out|go out|going out|out of town|outside|trip|tour|travel\w*|out with)\b/.test(t)) return "outing";
         if (/\b(forgot|forget|forgotten|lazy|laziness|didn'?t feel|no mood|bored|skipped|did not want|didn'?t want|procrastinat\w*|distracted|phone|scrolling)\b/.test(t)) return "procrastination";
         if (/\b(tired|exhausted|sleep|slept|rest|burn(?:ed|t)? ?out|relax\w*)\b/.test(t)) return "rest";
         if (/\b(busy|clash|conflict|no time|late|traffic|schedule)\b/.test(t)) return "conflict";
         return "unclear";
     }
+    const ordinal = n => n + (["th", "st", "nd", "rd"][(n % 100 > 10 && n % 100 < 14) ? 0 : Math.min(n % 10, 4) % 4] || "th");
+    // How many times (in the last three weeks) the same kind of reason was already given, and how often the user went out in total.
+    function reasonHistory(kind, skipId) {
+        const since = Date.now() - 21 * 86400000;
+        const done = readMissed().filter(m => m.reason && m.id !== skipId && (m.answeredAt || 0) > since);
+        return { same: done.filter(m => m.kind === kind).length, goingOut: done.filter(m => ["social", "outing", "family"].includes(m.kind)).length };
+    }
     function reasonReply(active, text) {
-        const times = readMissed().filter(m => m.text.toLowerCase() === active.text.toLowerCase()).length;
-        const kind = classifyReason(text), task = `“${active.text}”`;
-        const repeat = times >= 3 ? ` I also see ${task} has been missed ${times} times now. Is the time realistic, or should we break it into smaller steps or change its schedule?` : "";
+        const kind = classifyReason(text), task = `\u201c${active.text}\u201d`;
+        const { same, goingOut } = reasonHistory(kind, active.id);
+        const nth = same + 1;
+        const tooMuch = ["social", "outing", "family"].includes(kind) && (nth >= 3 || goingOut >= 3);
         const lines = {
-            emergency: `I'm so sorry you had to deal with that, ${username}. Please take care of yourself and your family first. We can reschedule ${task} whenever you're ready.`,
-            family: `Oh, that's completely understandable. Family comes first. Whenever you're free, tell me and we'll move ${task} to a better time.`,
-            health: `I'm sorry you weren't feeling well. Please rest and look after your health. We can move ${task} to a day when you feel better.`,
-            work: `That makes sense. Unexpected college or work can take priority. Let's adjust your schedule so you can finish ${task} without getting overwhelmed. Would you like to move it to tomorrow?`,
-            social: `I understand. Spending time with friends is okay once in a while. Let's plan a time for ${task} so it doesn't get postponed again. Would you like to reschedule it?`,
-            procrastination: `Thanks for being honest, ${username}. I understand motivation is sometimes low, but let's not let this become a habit. Can we break ${task} into a smaller step and finish it tomorrow?`,
-            rest: `Rest matters too. Let's be kind to ourselves and plan ${task} for a time when you have energy. Would you like to try tomorrow?`,
-            conflict: `That's understandable. Let's find a more realistic time for ${task}. Would you like to move it to tomorrow evening?`,
-            unclear: `Thanks for telling me, ${username}. 😊 Let's make a plan so ${task} fits in next time. Would you like to reschedule it?`
+            emergency: `I'm really sorry you had to deal with that. Please take care of yourself and your family first, ${task} can wait. \u2764\uFE0F`,
+            health: `I'm sorry you weren't feeling well. Your health matters more than any task, so rest and get better first.${nth >= 3 ? " But this keeps happening, so please do get it checked by a doctor." : ""}`,
+            family: tooMuch ? `Family time is important, but this is the ${ordinal(nth)} time it has come before ${task}, and your daily progress is suffering. You're going out too much, so cut it down a little and finish your tasks first.`
+                : `Okay, time with family is important, that's fine. But try not to repeat this: finish ${task} before you go out next time.`,
+            social: tooMuch ? `Honestly, ${username}, this is the ${ordinal(nth)} time you've gone out with friends instead of finishing your tasks. That's too much, it's hurting your daily progress. Cut it down and finish your tasks first, then enjoy your time with friends.`
+                : `Okay, you were out with friends. That's fine once in a while, but please don't repeat it: it affects your daily routine a lot. Try to finish ${task} and your other tasks first.`,
+            outing: tooMuch ? `You've gone out instead of finishing your tasks again, and that's too often now. Please cut the outings down and finish ${task} first.`
+                : `Going out is okay, but please don't make it a habit. Plan ${task} before you leave next time so your daily routine doesn't suffer.`,
+            procrastination: nth >= 2 ? `That's the ${ordinal(nth)} time the reason was "I didn't feel like it". Be honest with yourself, this is turning into a habit and it will hurt your streak. Start with just 5 minutes of ${task} today.`
+                : `Thanks for being honest. Low motivation happens, but don't let it become a habit. Try just 5 minutes of ${task} to get going.`,
+            rest: `Rest is important, but your tasks shouldn't slip because of tiredness every time. Try doing ${task} when you have more energy.${nth >= 3 ? " If you're this tired often, sort out your sleep first." : ""}`,
+            work: `Understood, college or work can't always be avoided. Next time, try to fit ${task} into a free slot the same day so your progress doesn't break.`,
+            conflict: `That's understandable. Let's find a more realistic time for ${task} so it doesn't clash again.`,
+            unclear: `Thanks for telling me. Let's make sure ${task} fits into your day next time.`
         };
-        return `${lines[kind]}${repeat} Thank you for your reply.`;
+        return `Thanks for telling me, ${username}. ${lines[kind]}`;
     }
     // ---- Follow-ups: "remove it", "move that to Sunday" ----
     // The last task(s) the chat created or acted on are remembered per user (chatState.lastTasks) for a few hours.
@@ -1762,10 +1813,12 @@ function initializeDashboard(initialAccount) {
         if (chatBusy || !message.retry) return;
         handleUserReply(message.retry.text, message.retry.userId);
     }
-    async function handleUserReply(text, existingId) {
+    async function handleUserReply(text, existingId, reply) {
         if (chatBusy) return;
-        const id = existingId || addChatMessage("user", text);
+        const id = existingId || addChatMessage("user", text, reply ? { replyTo: reply } : undefined);
         currentUserMsgId = id; createdRefs = [];
+        const own = readChat().find(m => m.id === id);
+        currentReply = own && own.replyTo ? own.replyTo : null;
         try { await processUserText(text); }
         finally {
             const mine = createdRefs.slice();
@@ -1781,7 +1834,13 @@ function initializeDashboard(initialAccount) {
         }
     }
     async function processUserText(text) {
-        const active = activeMissed();
+        let active = activeMissed();
+        const replied = currentReply ? readChat().find(m => m.id === currentReply.id) : null;
+        if (replied && replied.role === "bot") {
+            const target = replied.missedId ? readMissed().find(m => m.id === replied.missedId && m.reason === null) : null;
+            active = target || null;   // a reply to some other message is not the answer to the check-in
+        }
+        if (await handleRescheduleText(text)) return;
         if (/^(?:cancel|never mind|nevermind|forget it|stop)\b/i.test(text.trim()) && pendingAdd) { pendingAdd = null; addChatMessage("bot", "No problem, cancelled. 😊"); return; }
         const follow = parseFollowUp(text);
         if (follow && !(active && follow.op === "remove" && /^cancel/i.test(text.trim()))) { pendingAdd = null; runFollowUp(follow, active); return; }
@@ -1870,8 +1929,14 @@ function initializeDashboard(initialAccount) {
                 if (editFocus) { editFocus = false; setTimeout(() => { fit(); area.focus({ preventScroll: true }); area.setSelectionRange(area.value.length, area.value.length); }, 0); }
                 return;
             }
-            bubble.textContent = message.text;
-            if (message.role === "user") bubble.dataset.id = message.id;
+            if (message.replyTo) {
+                const q = document.createElement("span"); q.className = "chat-quote";
+                const who = document.createElement("b"); who.textContent = message.replyTo.role === "bot" ? "Daily Coach" : "You";
+                const snip = document.createElement("span"); snip.textContent = String(message.replyTo.text || "").slice(0, 140);
+                q.append(who, snip); bubble.appendChild(q);
+            }
+            bubble.appendChild(document.createTextNode(message.text));
+            if (message.role === "user" || !message.choices || message.retry) bubble.dataset.id = message.id;
             if (message.edited) { const mark = document.createElement("small"); mark.className = "chat-edited"; mark.textContent = " (edited)"; bubble.appendChild(mark); }
             log.appendChild(bubble);
             if (message.choices) {
@@ -1927,6 +1992,53 @@ function initializeDashboard(initialAccount) {
         chatUi.fab.setAttribute("aria-expanded", "false");
     }
     // Voice input: speech is turned into text in the chat box; the user presses Enter to send.
+    // ---- Reply to a message (swipe right on a phone, or choose Reply in the menu) ----
+    let replyTarget = null, currentReply = null;
+    function paintReplyBar() {
+        const bar = chatPanel.querySelector("#chatReplyBar"); if (!bar) return;
+        bar.hidden = !replyTarget;
+        if (replyTarget) { bar.querySelector("b").textContent = replyTarget.role === "bot" ? "Replying to Daily Coach" : "Replying to yourself"; bar.querySelector("span").textContent = replyTarget.text; }
+        fitChatToViewport();
+    }
+    function startReply(id) {
+        const message = readChat().find(m => m.id === id);
+        if (!message) return;
+        replyTarget = { id: message.id, role: message.role, text: String(message.text).replace(/\s+/g, " ").slice(0, 140) };
+        paintReplyBar();
+        chatUi.input.focus({ preventScroll: true });
+    }
+    function clearReply() { replyTarget = null; paintReplyBar(); }
+    function setupSwipeReply() {
+        const log = chatUi.log;
+        let el = null, x0 = 0, y0 = 0, dx = 0, tracking = false, locked = false;
+        const finish = () => {
+            if (el) {
+                const go = locked && dx >= 56;
+                el.style.transition = "transform .2s"; el.style.transform = ""; el.classList.remove("swipe-ready");
+                if (go) { try { if (navigator.vibrate) navigator.vibrate(15); } catch {} startReply(el.dataset.id); }
+            }
+            el = null; tracking = false; locked = false; dx = 0;
+        };
+        log.addEventListener("pointerdown", event => {
+            if (event.pointerType === "mouse") return;   // on a computer use the right-click menu
+            const bubble = event.target.closest && event.target.closest(".chat-msg[data-id]");
+            if (!bubble || bubble.classList.contains("chat-editing")) return;
+            el = bubble; x0 = event.clientX; y0 = event.clientY; dx = 0; tracking = true; locked = false;
+        });
+        log.addEventListener("pointermove", event => {
+            if (!tracking) return;
+            const mx = event.clientX - x0, my = event.clientY - y0;
+            if (!locked) {
+                if (Math.abs(my) > 12 && Math.abs(my) > Math.abs(mx)) { tracking = false; el = null; return; }
+                if (mx > 10 && mx > Math.abs(my) * 1.5) { locked = true; try { log.setPointerCapture(event.pointerId); } catch {} }
+                else return;
+            }
+            dx = Math.max(0, Math.min(mx, 80));
+            el.style.transition = "none"; el.style.transform = `translateX(${dx}px)`; el.classList.toggle("swipe-ready", dx >= 56);
+        });
+        ["pointerup", "pointercancel"].forEach(name => log.addEventListener(name, finish));
+        chatPanel.querySelector("#chatReplyCancel").addEventListener("click", clearReply);
+    }
     // ---- Edit / delete your own messages (long-press on a phone, right-click or hold on a computer) ----
     let menuEl = null, menuOpenedAt = 0, editingId = null, editDraft = "", editFocus = false;
     function closeMessageMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
@@ -1945,12 +2057,15 @@ function initializeDashboard(initialAccount) {
     }
     function openMessageMenu(id, x, y) {
         const message = readChat().find(m => m.id === id);
-        if (!message || message.role !== "user") return;
+        if (!message) return;
         closeMessageMenu();
         menuEl = document.createElement("div");
         menuEl.className = "chat-menu"; menuEl.setAttribute("role", "menu"); menuEl.setAttribute("aria-label", "Message options");
-        menuButton("Edit message", () => { closeMessageMenu(); startEdit(id); });
-        menuButton("Delete message", () => showDeleteConfirm(id, x, y), true);
+        menuButton("Reply", () => { closeMessageMenu(); startReply(id); });
+        if (message.role === "user") {
+            menuButton("Edit message", () => { closeMessageMenu(); startEdit(id); });
+            menuButton("Delete message", () => showDeleteConfirm(id, x, y), true);
+        }
         document.body.appendChild(menuEl); menuOpenedAt = performance.now();
         placeMenu(x, y);
         menuEl.querySelector("button").focus({ preventScroll: true });
@@ -2002,6 +2117,7 @@ function initializeDashboard(initialAccount) {
         const log = chatUi.log;
         let timer = null, startX = 0, startY = 0, fired = false;
         const bubbleOf = target => target && target.closest ? target.closest(".chat-user[data-id]") : null;
+        const anyBubble = target => target && target.closest ? target.closest(".chat-msg[data-id]") : null;
         const cancel = () => { clearTimeout(timer); timer = null; };
         log.addEventListener("pointerdown", event => {
             if (event.button > 0) return;
@@ -2013,7 +2129,7 @@ function initializeDashboard(initialAccount) {
         log.addEventListener("pointermove", event => { if (timer && Math.hypot(event.clientX - startX, event.clientY - startY) > 10) cancel(); });
         ["pointerup", "pointercancel", "pointerleave"].forEach(name => log.addEventListener(name, cancel));
         log.addEventListener("contextmenu", event => {
-            const bubble = bubbleOf(event.target);
+            const bubble = anyBubble(event.target);
             if (!bubble) return;
             event.preventDefault(); cancel();
             if (bubble.classList.contains("chat-editing")) return;
@@ -2077,7 +2193,7 @@ function initializeDashboard(initialAccount) {
         const chatPanel = document.createElement("section");
         chatPanel.id = "chatPanel"; chatPanel.className = "chat-panel"; chatPanel.hidden = true;
         chatPanel.setAttribute("role", "dialog"); chatPanel.setAttribute("aria-label", "Daily coach chat");
-        chatPanel.innerHTML = `<header class="chat-header"><button type="button" class="icon-button chat-max" id="chatMax" aria-label="Maximize chat" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button><div><strong>Daily Coach</strong><small>Checks in on tasks you miss</small></div><button type="button" class="icon-button chat-close" aria-label="Close chat">×</button></header><div class="chat-log" id="chatLog" aria-live="polite"></div><form class="chat-form" id="chatForm" novalidate><textarea id="chatInput" rows="1" maxlength="1000" placeholder="Type a message…" autocomplete="off" enterkeyhint="send" aria-label="Message Daily Coach"></textarea><button class="chat-mic" id="chatMic" type="button" aria-label="Speak your message"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button class="chat-send" type="submit" aria-label="Send">➤</button></form>`;
+        chatPanel.innerHTML = `<header class="chat-header"><button type="button" class="icon-button chat-max" id="chatMax" aria-label="Maximize chat" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button><div><strong>Daily Coach</strong><small>Checks in on tasks you miss</small></div><button type="button" class="icon-button chat-close" aria-label="Close chat">×</button></header><div class="chat-log" id="chatLog" aria-live="polite"></div><div class="chat-replybar" id="chatReplyBar" hidden><div><b></b><span></span></div><button type="button" id="chatReplyCancel" aria-label="Cancel reply">×</button></div><form class="chat-form" id="chatForm" novalidate><textarea id="chatInput" rows="1" maxlength="1000" placeholder="Type a message…" autocomplete="off" enterkeyhint="send" aria-label="Message Daily Coach"></textarea><button class="chat-mic" id="chatMic" type="button" aria-label="Speak your message"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button class="chat-send" type="submit" aria-label="Send">➤</button></form>`;
         const popup = document.createElement("div");
         popup.className = "chat-popup"; popup.hidden = true; popup.setAttribute("role", "status");
         popup.innerHTML = '<button type="button" class="chat-popup-open"><span class="chat-popup-text"></span></button><button type="button" class="chat-popup-close" aria-label="Dismiss">✕</button>';
@@ -2104,9 +2220,10 @@ function initializeDashboard(initialAccount) {
             stopVoice();
             chatUi.input.value = ""; autosizeChat();
             chatUi.input.blur();   // closes the phone keyboard; tapping the box opens it again
-            handleUserReply(text);
+            const reply = replyTarget; clearReply();
+            handleUserReply(text, undefined, reply);
         });
-        setupMessageMenu();
+        setupMessageMenu(); setupSwipeReply();
         chatUi.input.addEventListener("input", autosizeChat);
         chatUi.input.addEventListener("keydown", event => {
             // On a computer Enter sends and Shift+Enter makes a new line. On a phone Enter makes a new line.

@@ -1,10 +1,10 @@
 "use strict";
 // Service worker: lets TO DO Daily open fast and work offline.
 // Bump CACHE_VERSION whenever the app files change.
-const CACHE_VERSION = "todo-daily-v13";
+const CACHE_VERSION = "todo-daily-v14";
 const SHELL = [
     "/", "index.html", "verify.html", "profile.html", "todo.html", "account.html",
-    "style.css", "auth.js", "verify.js", "profile.js", "todo.js", "account.js", "config.js", "pwa.js",
+    "style.css", "auth.js", "verify.js", "profile.js", "todo.js", "account.js", "config.js", "pwa.js", "emoji.js",
     "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"
 ];
 

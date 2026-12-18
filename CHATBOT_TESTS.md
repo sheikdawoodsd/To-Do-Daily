@@ -80,3 +80,9 @@ OLLAMA_API_KEY (sensitive), OLLAMA_MODEL (default gpt-oss:20b). GEMINI_API_KEY i
 
 ## Microphone
 - Asked only when the mic button is tapped. If the browser says it is blocked, the bot explains how to turn it on. The camera is never used.
+
+## Reply, reasons and rescheduling
+- Swipe right on any message (or right-click / long-press, then Reply) to reply to it. The quote shows above your message, and the bot knows which message you mean. Replying to a "why didn't you finish X?" question answers that task.
+- Reason answers get a friend-style reply: e.g. "I went out with friends" → fine once in a while, but don't repeat it. The 3rd similar reason in three weeks gets a firm "you're going out too much" message.
+- Then the bot asks "Would you like to reschedule it?" → Reschedule asks which day (tap or type "Sunday", "tomorrow", "today", "daily task"); Cancel changes nothing.
+- All emoji are shown as animated Noto emoji (falls back to the normal emoji if the image can't load or "reduce motion" is on).
