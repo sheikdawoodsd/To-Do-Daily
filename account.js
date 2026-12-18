@@ -34,12 +34,26 @@ function closeModal() {
     $("accountModal").hidden = true;
     if (previousFocus && document.contains(previousFocus)) previousFocus.focus();
 }
+function clearPushSchedule() {
+    // Stop background notifications for this device when the person signs out or deletes the account.
+    try {
+        if (!("serviceWorker" in navigator) || !("PushManager" in window)) return Promise.resolve();
+        return navigator.serviceWorker.ready.then(reg => reg.pushManager.getSubscription()).then(sub => {
+            if (!sub) return;
+            return fetch("/api/push-sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subscription: sub.toJSON(), events: [] }) }).catch(() => {});
+        }).catch(() => {});
+    } catch { return Promise.resolve(); }
+}
 function logout() {
+    Promise.race([clearPushSchedule(), new Promise(r => setTimeout(r, 1500))]).then(finishLogout);
+}
+function finishLogout() {
     localStorage.removeItem("todoDaily_session");
     sessionStorage.removeItem("todoDaily_session");
     window.location.replace("index.html");
 }
 function deleteAccount() {
+    clearPushSchedule();
     const theme = localStorage.getItem(`todoDaily_theme_${email}`) || "black-red";
     // Remove every user-scoped key, including tasks, photo, daily/weekly history and chart choices.
     for (const key of Object.keys(localStorage)) {

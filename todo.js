@@ -1025,7 +1025,7 @@ function initializeDashboard(initialAccount) {
         const newTask = { id, text, completed: false };
         if (!$("taskTimeOptions").hidden) {
             const schedule = getTaskSchedule(); newTask.scheduledAt = schedule.scheduledAt; newTask.timeNotified = false;
-            $("taskTomorrowNote").textContent = schedule.tomorrow ? `Set for tomorrow, ${schedule.label}` : `Reminder set for ${schedule.label}`;
+            $("taskTomorrowNote").textContent = schedule.tomorrow ? `Set for tomorrow, ${schedule.label}` : (schedule.dayName && new Date(schedule.scheduledAt).toDateString()!==new Date().toDateString() ? `Set for ${schedule.dayName}, ${schedule.label}` : `Reminder set for ${schedule.label}`);
         }
         tasks.push(newTask);
         if (!saveTasks()) { tasks.pop(); return; }
@@ -2278,9 +2278,92 @@ function initializeDashboard(initialAccount) {
     function getTaskSchedule() {
         const parts=selectedTimeParts("taskHour","taskMinute","taskAmPm"); const now=new Date();
         let scheduled=new Date(now.getFullYear(),now.getMonth(),now.getDate(),parts.hours,parts.minutes,0,0);
-        const tomorrow=scheduled.getTime()<=now.getTime(); if(tomorrow)scheduled.setDate(scheduled.getDate()+1);
-        return {scheduledAt:scheduled.getTime(), tomorrow, label:timeLabel(scheduled)};
+        let tomorrow=false, dayName="";
+        if(selectedView!=="daily"){
+            // A time set on a weekday/weekend list means the next time THAT weekday comes round (e.g. Saturday 6:00 PM).
+            const target=dayIds.indexOf(selectedDay), nowIdx=(now.getDay()+6)%7;
+            let add=(target-nowIdx+7)%7; if(add===0&&scheduled.getTime()<=now.getTime()) add=7;
+            scheduled.setDate(scheduled.getDate()+add);
+            dayName=scheduled.toLocaleDateString(undefined,{weekday:"long"}); tomorrow=add===1;
+        } else { tomorrow=scheduled.getTime()<=now.getTime(); if(tomorrow)scheduled.setDate(scheduled.getDate()+1); }
+        return {scheduledAt:scheduled.getTime(), tomorrow, dayName, label:timeLabel(scheduled)};
     }
+
+    // ---- Background notifications (Web Push): the server sends them at the exact time, even if the app is closed. ----
+    const PUSH_SYNC_KEY = `todoDaily_pushSynced_${email}`;
+    function b64urlToBytes(b64) { const pad = "=".repeat((4 - b64.length % 4) % 4); const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(raw, c => c.charCodeAt(0)); }
+    function ymdKey(d) { return `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,"0")}${String(d.getDate()).padStart(2,"0")}`; }
+    function computePushEvents() {
+        const now = Date.now(), events = [], today = new Date(), todayDateKey = dateKey(today);
+        try { reminders.forEach(r => { const at = Number(r.timestamp); if (r.notified || r.missedNotified || !Number.isFinite(at) || at < now - 60000) return; events.push({ id: `r:${r.id}`, at, title: `Reminder: ${r.title}`, body: "It's time for your reminder.", tag: `reminder-${r.id}` }); }); } catch {}
+        const lists = [{ key: dailyStorageKey, day: null }, ...dayIds.map(d => ({ key: `${weekTasksKey}_${d}`, day: d }))];
+        for (const { key, day } of lists) {
+            for (const task of readTaskArray(key)) {
+                const sched = Number(task.scheduledAt);
+                if (!task.completed && Number.isFinite(sched)) {
+                    const due = Number(task.snoozeUntil) || sched;
+                    if (due >= now - 60000 && (!task.timeNotified || task.snoozeUntil)) events.push({ id: `t:${task.id}:${due}`, at: due, title: "TO DO Daily", body: `Time to start: ${task.text}, ${username}!`, tag: `task-${task.id}` });
+                }
+                const a = task.alarm;
+                if (a && Number.isFinite(Number(a.hour)) && Number.isFinite(Number(a.minute))) {
+                    const repeat = !!a.repeatDaily;
+                    const span = day ? 8 : 14; let count = 0;
+                    for (let i = 0; i < span * (day ? 7 : 1) && count < span; i++) {
+                        const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() + i, Number(a.hour), Number(a.minute), 0, 0);
+                        if (day && dayIds[(d.getDay() + 6) % 7] !== day) continue;
+                        const isToday = i === 0;
+                        if (d.getTime() < now - 60000) continue;
+                        if (isToday && (task.completed || task.alarmCancelledDate === todayDateKey || a.lastFiredDate === todayDateKey || task.alarmStoppedDate === todayDateKey)) { if (!repeat) break; continue; }
+                        events.push({ id: `a:${task.id}:${ymdKey(d)}`, at: d.getTime(), title: "TO DO Daily", body: `Alarm: ${task.text}`, tag: `alarm-${task.id}` });
+                        count++; if (!repeat) break;
+                    }
+                }
+            }
+        }
+        events.sort((x, y) => x.at - y.at);
+        return events.slice(0, 300);
+    }
+    async function ensurePushSubscription() {
+        if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window) || Notification.permission !== "granted") return null;
+        const reg = await navigator.serviceWorker.ready;
+        const keyRes = await fetch("/api/push-key", { cache: "no-store" });
+        if (!keyRes.ok) return null;
+        const { key } = await keyRes.json();
+        if (!key) return null;
+        let sub = await reg.pushManager.getSubscription();
+        if (sub) {
+            const cur = sub.options && sub.options.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null;
+            const want = b64urlToBytes(key);
+            if (cur && (cur.length !== want.length || cur.some((v, i) => v !== want[i]))) { await sub.unsubscribe().catch(() => {}); sub = null; }
+        }
+        if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(key) });
+        return sub;
+    }
+    let pushSyncTimer = null, pushSyncing = false, pushSyncAgain = false;
+    async function syncPushNow() {
+        if (pushSyncing) { pushSyncAgain = true; return; }
+        pushSyncing = true;
+        try {
+            const sub = await ensurePushSubscription();
+            if (!sub) return;
+            const events = computePushEvents();
+            const res = await fetch("/api/push-sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subscription: sub.toJSON(), events }) });
+            if (res.ok) { try { localStorage.setItem(PUSH_SYNC_KEY, String(Date.now())); } catch {} }
+        } catch {} finally { pushSyncing = false; if (pushSyncAgain) { pushSyncAgain = false; schedulePushSync(); } }
+    }
+    function schedulePushSync(delay = 2000) { clearTimeout(pushSyncTimer); pushSyncTimer = setTimeout(syncPushNow, delay); }
+    window.todoDailySyncPush = schedulePushSync;
+    (function watchStorageForPush() {
+        const em = email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const watched = new RegExp(`^todoDaily_(tasks_${em}|weekTasks_${em}_[a-z]{3}|reminders_${em})$`);
+        const original = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (k, v) { const r = original.call(this, k, v); try { if (this === localStorage && watched.test(String(k))) schedulePushSync(); } catch {} return r; };
+    })();
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") schedulePushSync(500); });
+    setTimeout(schedulePushSync, 1500);
+    // Permission can be granted later through the banner; pick that up and subscribe.
+    let lastPushPermission = ("Notification" in window) ? Notification.permission : "denied";
+    setInterval(() => { if (!("Notification" in window)) return; if (Notification.permission !== lastPushPermission) { lastPushPermission = Notification.permission; if (lastPushPermission === "granted") schedulePushSync(300); } }, 3000);
     function themedNotificationIcon() {
         try {
             const accent = (getComputedStyle(document.documentElement).getPropertyValue("--accent") || "#e50914").trim() || "#e50914";

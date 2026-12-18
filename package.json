@@ -1,0 +1,8 @@
+{
+  "name": "to-do-daily",
+  "private": true,
+  "version": "1.0.0",
+  "description": "TO DO Daily (static site + serverless API)",
+  "engines": { "node": ">=18" },
+  "dependencies": { "web-push": "3.6.7" }
+}
