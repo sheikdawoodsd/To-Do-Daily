@@ -12,6 +12,8 @@
         try { document.documentElement.dataset.theme = localStorage.getItem("todoDaily_lastTheme") || "black-red"; } catch {}
     </script>
     <link rel="stylesheet" href="style.css">
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js" defer></script>
+    <script src="cloud.js" defer></script>
     <script src="todo.js" defer></script>
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -19,6 +21,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="TO DO Daily">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <script src="emoji.js" defer></script>
     <script src="pwa.js" defer></script>
 </head>
 <body class="dashboard-page">

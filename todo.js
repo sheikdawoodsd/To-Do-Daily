@@ -1025,7 +1025,7 @@ function initializeDashboard(initialAccount) {
         const newTask = { id, text, completed: false };
         if (!$("taskTimeOptions").hidden) {
             const schedule = getTaskSchedule(); newTask.scheduledAt = schedule.scheduledAt; newTask.timeNotified = false;
-            $("taskTomorrowNote").textContent = schedule.tomorrow ? `Set for tomorrow, ${schedule.label}` : `Reminder set for ${schedule.label}`;
+            $("taskTomorrowNote").textContent = schedule.tomorrow ? `Set for tomorrow, ${schedule.label}` : (schedule.dayName && new Date(schedule.scheduledAt).toDateString()!==new Date().toDateString() ? `Set for ${schedule.dayName}, ${schedule.label}` : `Reminder set for ${schedule.label}`);
         }
         tasks.push(newTask);
         if (!saveTasks()) { tasks.pop(); return; }
@@ -1104,10 +1104,10 @@ function initializeDashboard(initialAccount) {
         writeJson(missedKey, list.slice(-100));
     }
     function unansweredCount() { return readMissed().filter(m => m.reason === null).length; }
-    function addChatMessage(role, text) {
+    function addChatMessage(role, text, extra) {
         const list = readChat();
         const id = makeId();
-        list.push({ id, role, text, ts: Date.now() });
+        list.push({ id, role, text, ts: Date.now(), ...(extra || {}) });
         writeJson(chatKey, list.slice(-200));
         refreshChat();
         return id;
@@ -1190,35 +1190,72 @@ function initializeDashboard(initialAccount) {
         });
         if (changed) { askNextMissed(); if (selectedView !== "daily") { storageKey = activeListKey(); loadTasks(); renderTasks(); } }
     }
-    // After a reason: ask what to do. Nothing is changed unless the user taps Reschedule and picks a day.
+    // After a reason: first the feedback, then "Would you like to reschedule it?". Nothing changes unless the user agrees and names a day.
+    function setFlow(flow) { const s = readChatState(); if (flow) s.rf = { ...flow, ts: Date.now() }; else delete s.rf; writeJson(chatStateKey, s); }
     function offerReschedule(missed) {
         const list = readChat();
         list.push({ id: makeId(), role: "bot", text: "Would you like to reschedule it?", ts: Date.now(),
             choices: [{ label: "Reschedule", list: "rs" }, { label: "Cancel", list: "cancel" }], reschedule: { task: missed.text } });
         writeJson(chatKey, list.slice(-200));
+        setFlow({ task: missed.text, stage: "confirm" });
         refreshChat();
+    }
+    function askRescheduleDay(task) {
+        const options = [{ label: "Daily task", list: "when:daily" }, { label: "Today", list: "when:today" }];
+        for (let i = 1; i <= 6; i++) {
+            const d = appNow(); d.setDate(d.getDate() + i);
+            const id = dayIds[(d.getDay() + 6) % 7];
+            options.push({ label: i === 1 ? "Tomorrow" : d.toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short" }), list: `when:${id}:${i === 1 ? "tomorrow" : "-"}` });
+        }
+        options.push({ label: "Cancel", list: "cancel" });
+        const list = readChat();
+        list.push({ id: makeId(), role: "bot", text: "Which day should I move it to? Tap one, or type a day like \u201cSunday\u201d, \u201ctomorrow\u201d or \u201cdaily task\u201d.", ts: Date.now(), choices: options, reschedule: { task } });
+        writeJson(chatKey, list.slice(-200));
+        setFlow({ task, stage: "day" });
+        refreshChat();
+    }
+    function cancelReschedule() {
+        setFlow(null);
+        addChatMessage("bot", "Okay, cancelled. I won't reschedule it. Please try to finish it next time. \uD83D\uDCAA");
+        askNextMissed();
+    }
+    function finishReschedule(task, sched) {
+        setFlow(null);
+        const notes = applyChatActions([{ type: "add_task", text: task, ...scheduleToAction(sched) }]);
+        addChatMessage("bot", notes.length ? `Done! \uD83C\uDF89\n${notes.map(n => "\u2713 " + n).join("\n")}` : "I couldn't reschedule that. Please try again.");
+        askNextMissed();
+    }
+    function parseWhen(text) {
+        const body = text.trim().replace(/[.!?]+$/, "").replace(/^(?:please\s+)?(?:move it |put it |add it |make it |reschedule it |schedule it )?(?:to|on|for|as|in)?\s*(?:the\s+)?/i, "");
+        const parsed = parseSchedule("task on " + body);
+        return parsed ? parsed.sched : null;
+    }
+    // Typed answers while the Reschedule question is open. Returns true when the message was used.
+    async function handleRescheduleText(text) {
+        const flow = readChatState().rf;
+        if (!flow || Date.now() - (flow.ts || 0) > 6 * 3600 * 1000) return false;
+        const t = text.trim();
+        const answerLike = t.length < 60 && (looksLikeReason(t) || /^(?:please\s+)?(?:move|put|reschedule|schedule|add|make)\s+(?:it|that|this)\b/i.test(t));
+        if (!answerLike) return false;   // a command or a question is handled normally
+        if (t.length <= 25 && /^(?:no|nope|nah|cancel|never mind|nevermind|leave it|skip|don'?t)\b/i.test(t)) { cancelReschedule(); return true; }
+        const sched = parseWhen(t);
+        if (sched) { finishReschedule(flow.task, sched); return true; }
+        if (flow.stage === "confirm") {
+            if (/^(?:yes|yeah|yep|yup|ok|okay|sure|reschedule|please|do it|go ahead)\b/i.test(t)) { askRescheduleDay(flow.task); return true; }
+            return false;
+        }
+        addChatMessage("bot", "Which day should I add it to? Say a day like \u201cSunday\u201d, \u201ctomorrow\u201d, \u201ctoday\u201d or \u201cdaily task\u201d, or say cancel."); return true;
+        return false;
     }
     function chooseReschedule(message, choice) {
         updateChatMessage(message.id, { chosen: choice.list });
-        if (choice.list === "cancel") { addChatMessage("bot", "No problem, I'll leave it as it is. You've got this! 💪"); askNextMissed(); return; }
-        if (choice.list === "rs") {
-            const options = [];
-            for (let i = 1; i <= 6; i++) {
-                const d = appNow(); d.setDate(d.getDate() + i);
-                const id = dayIds[(d.getDay() + 6) % 7];
-                options.push({ label: i === 1 ? "Tomorrow" : d.toLocaleDateString("en-US", { weekday: "short", day: "numeric", month: "short" }), list: `day:${id}:${i === 1 ? "tomorrow" : "-"}` });
-            }
-            options.push({ label: "Cancel", list: "cancel" });
-            const list = readChat();
-            list.push({ id: makeId(), role: "bot", text: "Which day should I move it to?", ts: Date.now(), choices: options, reschedule: message.reschedule });
-            writeJson(chatKey, list.slice(-200));
-            refreshChat();
-            return;
-        }
+        const task = message.reschedule.task;
+        if (choice.list === "cancel") { cancelReschedule(); return; }
+        if (choice.list === "rs") { askRescheduleDay(task); return; }
         const [, dayId, week] = choice.list.split(":");
-        const notes = applyChatActions([{ type: "add_task", text: message.reschedule.task, days: [dayId], recurrence: "once", week: week === "tomorrow" ? "tomorrow" : undefined }]);
-        addChatMessage("bot", notes.length ? `Done! 🎉\n${notes.map(n => "✓ " + n).join("\n")}` : "I couldn't reschedule that. Please try again.");
-        askNextMissed();
+        if (dayId === "daily") finishReschedule(task, { kind: "daily" });
+        else if (dayId === "today") finishReschedule(task, { kind: "today" });
+        else finishReschedule(task, { kind: "days", days: [dayId], recurrence: "once", week: week === "tomorrow" ? "tomorrow" : null });
     }
     function askWhereToAdd(taskText, lead, position) {
         const list = readChat();
@@ -1278,7 +1315,7 @@ function initializeDashboard(initialAccount) {
         if (!next) { if (state.activeId) { delete state.activeId; writeJson(chatStateKey, state); } refreshChat(); return; }
         next.asked = true; writeJson(missedKey, list);
         state.activeId = next.id; writeJson(chatStateKey, state);
-        addChatMessage("bot", `Hey ${username}, “${next.text}” was unfinished ${dayWord(next.day)}. Can I know the reason, why didn't you finish it? 🙂`);
+        addChatMessage("bot", `Hey ${username}, “${next.text}” was unfinished ${dayWord(next.day)}. Can I know the reason, why didn't you finish it? 🙂`, { missedId: next.id });
         notifyBrowser("TO DO Daily", `“${next.text}” was unfinished ${dayWord(next.day)}. Tap to tell me why.`, `missed-${next.id}`);
         chatPopupDismissed = false;
     }
@@ -1289,8 +1326,8 @@ function initializeDashboard(initialAccount) {
     }
     function recordReason(active, text) {
         const list = readMissed(), entry = list.find(m => m.id === active.id);
-        if (entry) { entry.reason = text; entry.answeredAt = Date.now(); writeJson(missedKey, list); }
-        const state = readChatState(); delete state.activeId; writeJson(chatStateKey, state);
+        if (entry) { entry.reason = text; entry.answeredAt = Date.now(); entry.kind = classifyReason(text); writeJson(missedKey, list); }
+        const state = readChatState(); if (state.activeId === active.id) delete state.activeId; writeJson(chatStateKey, state);
     }
     function chatContext(active) {
         const brief = list => list.slice(0, 40).map((t, i) => ({ n: i + 1, text: t.text.slice(0, 120), done: t.completed, todayOnly: !!t.oneDay }));
@@ -1311,8 +1348,19 @@ function initializeDashboard(initialAccount) {
         const upcoming = reminders.filter(r => r.timestamp > Date.now() - 24 * 3600 * 1000).sort((a, b) => a.timestamp - b.timestamp).slice(0, 25)
             .map(r => ({ title: String(r.title).slice(0, 100), when: new Date(r.timestamp).toLocaleString("en-US", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit" }), inDays: Math.round((r.timestamp - Date.now()) / 86400000), past: r.timestamp < Date.now() }));
         const missedHistory = readMissed().slice(-15).map(m => ({ task: m.text.slice(0, 100), day: m.day, reason: m.reason ? String(m.reason).slice(0, 150) : null }));
+        const todayKeyNow = dateKey(appNow()), todayIdNow = dayIds[(appNow().getDay() + 6) % 7];
+        const todayTasks = [
+            ...dailyOnly.map(t => ({ text: t.text.slice(0, 100), done: !!t.completed, list: "Daily Progress" })),
+            ...planOnly.map(t => ({ text: t.text.slice(0, 100), done: !!t.completed, list: "Today's plan" })),
+            ...readTaskArray(`${weekTasksKey}_${todayIdNow}`).filter(t => !t.onDate || t.onDate === todayKeyNow).map(t => ({ text: t.text.slice(0, 100), done: !!t.completed, list: dayNames[todayIdNow] }))
+        ].slice(0, 60);
+        const yest = appNow(); yest.setDate(yest.getDate() - 1);
+        const recent = recentMatches();
         return {
             name: username,
+            recentTasks: recent.alive.map(m => ({ text: m.text.slice(0, 100), where: m.label })),
+            recentlyRemoved: recent.gone.slice(0, 3),
+            todayTasks, yesterday: niceDay(dateKey(yest)),
             now: now.toLocaleString("en-US", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit" }),
             today: todayKey, todayName: niceDay(todayKey), dayStartsAt: "4 AM",
             todayStats: { dailyDone: dailyOnly.filter(t => t.completed).length, dailyTotal: dailyOnly.length, planDone: planOnly.filter(t => t.completed).length, planTotal: planOnly.length },
@@ -1325,25 +1373,38 @@ function initializeDashboard(initialAccount) {
         };
     }
     async function askAssistant(active) {
-        const messages = readChat().slice(-12).map(m => ({ role: m.role === "bot" ? "assistant" : "user", content: String(m.text).slice(0, 800) }));
+        const messages = readChat().filter(m => !m.isError).slice(-12).map(m => ({ role: m.role === "bot" ? "assistant" : "user", content: (m.replyTo ? `(replying to ${m.replyTo.role === "bot" ? "the assistant's message" : "their own message"}: "${String(m.replyTo.text).slice(0, 100)}") ` : "") + String(m.text).slice(0, 800) }));
         const body = JSON.stringify({ messages, context: chatContext(active) });
         for (let attempt = 0; attempt < 2; attempt++) {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), attempt ? 12000 : 25000);
+            const timer = setTimeout(() => controller.abort(), 28000);
             try {
                 const response = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body, signal: controller.signal });
                 if (response.status === 503) return { notConfigured: true };
                 if (response.ok) {
                     const data = await response.json();
                     if (data && typeof data.reply === "string" && data.reply.trim()) return { reply: data.reply.trim(), actions: Array.isArray(data.actions) ? data.actions.slice(0, 5) : [], reasonGiven: data.reasonGiven === true, askList: typeof data.askList === "string" ? data.askList.trim().slice(0, 200) : "" };
-                } else if (response.status === 400 || response.status === 403) return null;
-            } catch (error) { if (error && error.name === "AbortError") return null; /* quick network error: try once more */ } finally { clearTimeout(timer); }
-            await new Promise(r => setTimeout(r, 400));
+                    return { failed: "empty" };
+                }
+                return { failed: response.status === 429 ? "rate" : "busy" };   // server already tried every provider: do not wait twice
+            } catch (error) {
+                if (error && error.name === "AbortError") return { failed: "timeout" };
+                if (attempt === 0 && navigator.onLine !== false) { await new Promise(r => setTimeout(r, 500)); continue; }
+                return { failed: "offline" };
+            } finally { clearTimeout(timer); }
         }
-        return null;
+        return { failed: "offline" };
     }
     // Task changes the assistant asks for. Each one is checked here before anything is saved.
+    let lastMade = [];
     function applyChatActions(actions) {
+        const before = createdRefs; createdRefs = [];
+        let notes;
+        try { notes = applyChatActionsCore(actions); }
+        finally { lastMade = createdRefs; createdRefs = before.concat(lastMade); if (lastMade.length) rememberTasks(lastMade); }
+        return notes;
+    }
+    function applyChatActionsCore(actions) {
         const notes = [];
         let changed = false;
         const clean = v => typeof v === "string" ? v.trim().replace(/\s+/g, " ").slice(0, 200) : "";
@@ -1431,9 +1492,10 @@ function initializeDashboard(initialAccount) {
                 if (found.length !== 1) notes.push(found.length ? `I found ${found.length} tasks like “${text}”. Please tell me which one you mean.` : `I couldn't find “${text}”.`);
                 else {
                     const before = notes.length, old = found[0];
-                    createdRefs = [];
+                    const prior = createdRefs; createdRefs = [];
                     doAdd({ ...action, text: old.text }, old.text);
-                    if (createdRefs.length) { removeMatch(old); changed = true; }
+                    const fresh = createdRefs; createdRefs = prior.concat(fresh);
+                    if (fresh.length) { removeMatch(old); changed = true; }
                     else if (notes.length === before) notes.push("I couldn't move that task.");
                 }
             } else if (action.type === "complete_task") {
@@ -1523,8 +1585,8 @@ function initializeDashboard(initialAccount) {
         return body.length <= 200 && !/^(all|everything|chat|history|messages?)\b/i.test(body) ? { text: body, day } : null;
     }
     // Built-in answers used when the AI service is not connected, so the bot never goes silent.
-    function localBrain(text, networkIssue) {
-        if (/[\u0B80-\u0BFF]/.test(text)) return `Hello ${username}! 😊 I\u2019m your To Do Daily chat bot. My AI connection isn\u2019t switched on yet, but I can still add tasks. Try saying \u201cadd task drink water in daily progress\u201d.`;
+    function localBrain(text) {
+        if (/[\u0B80-\u0BFF]/.test(text)) return "";
         const t = text.toLowerCase().replace(/[^a-z0-9\s']/g, " ").replace(/\s+/g, " ").trim();
         const has = re => re.test(t);
         if (has(/\b(your name|who are you|what are you|ur name)\b/)) return "I'm your To Do Daily chat bot. You can ask me any question! 😊";
@@ -1535,8 +1597,7 @@ function initializeDashboard(initialAccount) {
         if (has(/\bwhat('s| is)? (the )?time\b/)) return `It's ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} right now.`;
         if (has(/\b(date|day) (is it|today)|today's date|what day\b/)) return `Today is ${new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" })}.`;
         if (has(/\b(what can you do|help)\b/)) return "I can add tasks to Daily Progress, Today's plan, Weekdays or Weekend (even at a position like first or 2nd), move them, cheer you on, and ask why a task was missed. Just tell me what you need! 😊";
-        if (networkIssue) return "Hmm, I'm a little slow right now 😅 Please send that once more and I'll answer straight away.";
-        return `I'm here to help you with your tasks and plans, ${username}! 😊 Try saying “add task read a book in daily progress”, “add task call mom to today's plan”, or ask me what time it is.`;
+        return "";
     }
     let pendingAdd = null;
     const LIST_WORDS = "daily progress|today'?s plan|plan for today|my plan for today|my plan|daily task|daily|week ?days?|weekend";
@@ -1553,33 +1614,211 @@ function initializeDashboard(initialAccount) {
         if (/\b(mom|mother|dad|father|parents?|family|sister|brother|grand(?:ma|pa|mother|father)|relatives?|function|wedding|guests?)\b/.test(t)) return "family";
         if (/\b(sick|ill|fever|cold|headache|pain|doctor|unwell|not feeling well|injur\w*|health)\b/.test(t)) return "health";
         if (/\b(professor|college|exam|lab|assignment|project|office|boss|meeting|work|class|urgent|deadline|submission)\b/.test(t)) return "work";
-        if (/\b(friends?|hanging|hang out|party|movie|outing|trip|went out|out with)\b/.test(t)) return "social";
+        if (/\b(friends?|buddies|hanging|hang out|party|movie|outing|games?)\b/.test(t)) return "social";
+        if (/\b(gone out|went out|go out|going out|out of town|outside|trip|tour|travel\w*|out with)\b/.test(t)) return "outing";
         if (/\b(forgot|forget|forgotten|lazy|laziness|didn'?t feel|no mood|bored|skipped|did not want|didn'?t want|procrastinat\w*|distracted|phone|scrolling)\b/.test(t)) return "procrastination";
         if (/\b(tired|exhausted|sleep|slept|rest|burn(?:ed|t)? ?out|relax\w*)\b/.test(t)) return "rest";
         if (/\b(busy|clash|conflict|no time|late|traffic|schedule)\b/.test(t)) return "conflict";
         return "unclear";
     }
-    function reasonReply(active, text) {
-        const times = readMissed().filter(m => m.text.toLowerCase() === active.text.toLowerCase()).length;
-        const kind = classifyReason(text), task = `“${active.text}”`;
-        const repeat = times >= 3 ? ` I also see ${task} has been missed ${times} times now. Is the time realistic, or should we break it into smaller steps or change its schedule?` : "";
-        const lines = {
-            emergency: `I'm so sorry you had to deal with that, ${username}. Please take care of yourself and your family first. We can reschedule ${task} whenever you're ready.`,
-            family: `Oh, that's completely understandable. Family comes first. Whenever you're free, tell me and we'll move ${task} to a better time.`,
-            health: `I'm sorry you weren't feeling well. Please rest and look after your health. We can move ${task} to a day when you feel better.`,
-            work: `That makes sense. Unexpected college or work can take priority. Let's adjust your schedule so you can finish ${task} without getting overwhelmed. Would you like to move it to tomorrow?`,
-            social: `I understand. Spending time with friends is okay once in a while. Let's plan a time for ${task} so it doesn't get postponed again. Would you like to reschedule it?`,
-            procrastination: `Thanks for being honest, ${username}. I understand motivation is sometimes low, but let's not let this become a habit. Can we break ${task} into a smaller step and finish it tomorrow?`,
-            rest: `Rest matters too. Let's be kind to ourselves and plan ${task} for a time when you have energy. Would you like to try tomorrow?`,
-            conflict: `That's understandable. Let's find a more realistic time for ${task}. Would you like to move it to tomorrow evening?`,
-            unclear: `Thanks for telling me, ${username}. 😊 Let's make a plan so ${task} fits in next time. Would you like to reschedule it?`
-        };
-        return `${lines[kind]}${repeat} Thank you for your reply.`;
+    const ordinal = n => n + (["th", "st", "nd", "rd"][(n % 100 > 10 && n % 100 < 14) ? 0 : Math.min(n % 10, 4) % 4] || "th");
+    // How many times (in the last three weeks) the same kind of reason was already given, and how often the user went out in total.
+    function reasonHistory(kind, skipId) {
+        const since = Date.now() - 21 * 86400000;
+        const done = readMissed().filter(m => m.reason && m.id !== skipId && (m.answeredAt || 0) > since);
+        return { same: done.filter(m => m.kind === kind).length, goingOut: done.filter(m => ["social", "outing", "family"].includes(m.kind)).length };
     }
-    async function handleUserReply(text, existingId) {
+    function reasonReply(active, text) {
+        const kind = classifyReason(text), task = `\u201c${active.text}\u201d`;
+        const { same, goingOut } = reasonHistory(kind, active.id);
+        const nth = same + 1;
+        const tooMuch = ["social", "outing", "family"].includes(kind) && (nth >= 3 || goingOut >= 3);
+        const lines = {
+            emergency: `I'm really sorry you had to deal with that. Please take care of yourself and your family first, ${task} can wait. \u2764\uFE0F`,
+            health: `I'm sorry you weren't feeling well. Your health matters more than any task, so rest and get better first.${nth >= 3 ? " But this keeps happening, so please do get it checked by a doctor." : ""}`,
+            family: tooMuch ? `Family time is important, but this is the ${ordinal(nth)} time it has come before ${task}, and your daily progress is suffering. You're going out too much, so cut it down a little and finish your tasks first.`
+                : `Okay, time with family is important, that's fine. But try not to repeat this: finish ${task} before you go out next time.`,
+            social: tooMuch ? `Honestly, ${username}, this is the ${ordinal(nth)} time you've gone out with friends instead of finishing your tasks. That's too much, it's hurting your daily progress. Cut it down and finish your tasks first, then enjoy your time with friends.`
+                : `Okay, you were out with friends. That's fine once in a while, but please don't repeat it: it affects your daily routine a lot. Try to finish ${task} and your other tasks first.`,
+            outing: tooMuch ? `You've gone out instead of finishing your tasks again, and that's too often now. Please cut the outings down and finish ${task} first.`
+                : `Going out is okay, but please don't make it a habit. Plan ${task} before you leave next time so your daily routine doesn't suffer.`,
+            procrastination: nth >= 2 ? `That's the ${ordinal(nth)} time the reason was "I didn't feel like it". Be honest with yourself, this is turning into a habit and it will hurt your streak. Start with just 5 minutes of ${task} today.`
+                : `Thanks for being honest. Low motivation happens, but don't let it become a habit. Try just 5 minutes of ${task} to get going.`,
+            rest: `Rest is important, but your tasks shouldn't slip because of tiredness every time. Try doing ${task} when you have more energy.${nth >= 3 ? " If you're this tired often, sort out your sleep first." : ""}`,
+            work: `Understood, college or work can't always be avoided. Next time, try to fit ${task} into a free slot the same day so your progress doesn't break.`,
+            conflict: `That's understandable. Let's find a more realistic time for ${task} so it doesn't clash again.`,
+            unclear: `Thanks for telling me. Let's make sure ${task} fits into your day next time.`
+        };
+        return `Thanks for telling me, ${username}. ${lines[kind]}`;
+    }
+    // ---- Follow-ups: "remove it", "move that to Sunday" ----
+    // The last task(s) the chat created or acted on are remembered per user (chatState.lastTasks) for a few hours.
+    const RECENT_TTL = 6 * 3600 * 1000;
+    const isTaskKey = k => typeof k === "string" && (k === dailyStorageKey || k.startsWith(weekTasksKey + "_"));
+    function keyLabel(key, task) {
+        if (key === dailyStorageKey) return task && task.oneDay ? "Today's plan" : "Daily Progress";
+        const day = key.slice(key.lastIndexOf("_") + 1);
+        return (dayNames[day] || "that day") + (task && task.onDate ? ` (one time, ${niceDate(task.onDate)})` : "");
+    }
+    function rememberTasks(refs) {
+        const items = [];
+        (refs || []).forEach(ref => { if (!isTaskKey(ref.key)) return; const t = readTaskArray(ref.key).find(x => x.id === ref.id); if (t) items.push({ key: ref.key, id: ref.id, text: t.text }); });
+        if (!items.length) return;
+        const state = readChatState(); state.lastTasks = { ts: Date.now(), items: items.slice(0, 12) };
+        writeJson(chatStateKey, state);
+    }
+    function recentMatches() {
+        const out = { alive: [], gone: [] };
+        let items = [];
+        const recent = readChatState().lastTasks;
+        if (recent && Array.isArray(recent.items) && Date.now() - (recent.ts || 0) < RECENT_TTL) items = recent.items;
+        else {
+            const last = readChat().slice().reverse().find(m => m.role === "user" && Array.isArray(m.created) && m.created.length && Date.now() - (m.ts || 0) < RECENT_TTL);
+            if (last) items = last.created.map(r => ({ key: r.key, id: r.id, text: "" }));
+        }
+        const groups = new Map();
+        items.forEach(it => {
+            const t = isTaskKey(it.key) ? readTaskArray(it.key).find(x => x.id === it.id) : null;
+            if (!t) { const n = it.text || "that task"; if (!out.gone.includes(n)) out.gone.push(n); return; }
+            const k = t.text.toLowerCase();
+            if (!groups.has(k)) groups.set(k, { text: t.text, labels: [], refs: [] });
+            const g = groups.get(k); g.refs.push({ key: it.key, id: it.id }); g.labels.push(keyLabel(it.key, t));
+        });
+        groups.forEach(g => out.alive.push({ text: g.text, refs: g.refs, label: g.labels.join(", ") }));
+        return out;
+    }
+    const REF = "(?:it|that|this|that task|this task|the task|that one|this one|the last task|the last one|the same task)";
+    function parseFollowUp(text) {
+        const t = text.trim().replace(/[.!]+$/, "").replace(/^(?:please|pls|ok|okay|hey|then|now|and|also)[\s,]+/i, "").replace(/\s+(?:please|pls|now)$/i, "").trim();
+        const R = s => new RegExp(s, "i");
+        let m;
+        if (R(`^(?:remove|delete|erase|cancel|drop|get rid of|take off|clear)\\s+${REF}(?:\\s+task)?$`).test(t)) return { op: "remove" };
+        if (R(`^(?:mark\\s+${REF}\\s+(?:as\\s+)?(?:done|completed?|finished)|(?:complete|finish|tick|check)\\s+${REF}|${REF}\\s+is\\s+(?:done|completed|finished))$`).test(t)) return { op: "complete" };
+        if (R(`^(?:show|open|find|where is|what is|tell me about)\\s+(?:me\\s+)?${REF}$`).test(t)) return { op: "show" };
+        if (R(`^make\\s+${REF}\\s+(?:a\\s+)?(?:daily|every\\s?day|everyday)(?:\\s+task)?$`).test(t)) return { op: "daily" };
+        m = t.match(R(`^(?:rename|call)\\s+${REF}\\s+(?:to|as)\\s+(.+)$`)) || t.match(R(`^(?:change|set|update)\\s+(?:its|the)\\s+(?:name|title|text)\\s+to\\s+(.+)$`)) || t.match(R(`^change\\s+${REF}\\s+name\\s+to\\s+(.+)$`));
+        if (m) return { op: "rename", text: m[1].trim().slice(0, 200) };
+        if (R(`^(?:change|set|update|edit)\\s+(?:its|the|that|this)\\s+time\\b`).test(t)) return { op: "time" };
+        m = t.match(R(`^(?:move|put|set)\\s+${REF}\\s+(?:to\\s+)?(?:the\\s+)?${POS_TOKEN}(?:\\s+(?:position|place|spot))?$`));
+        if (m) { const position = positionFrom(m[1]); if (position !== null) return { op: "position", position }; }
+        m = t.match(R(`^(?:change|move|shift|reschedule|postpone|push|put|set)\\s+${REF}\\s+(?:to|for|on|till|until|into)\\s+(.+)$`));
+        if (m) {
+            const body = m[1].trim();
+            if (/\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\bo'?clock\b/i.test(body)) return { op: "time" };
+            const parsed = parseSchedule("task on " + body);
+            return { op: "move", sched: parsed ? parsed.sched : null };
+        }
+        return null;
+    }
+    function completeMatch(match) {
+        let done = 0, already = 0;
+        match.refs.forEach(ref => {
+            const list = readTaskArray(ref.key), task = list.find(t => t.id === ref.id);
+            if (!task) return;
+            if (task.completed) { already++; return; }
+            task.completed = true; task.completedAt = Date.now();
+            if (Number.isFinite(Number(task.scheduledAt))) task.timeNotified = true;
+            if (task.alarm) task.alarmCancelledDate = dateKey(new Date());
+            if (writeJson(ref.key, list)) { done++; try { recordDailyCompletion(task, true); } catch {} }
+        });
+        if (done) { storageKey = activeListKey(); loadTasks(); renderTasks(); try { renderDailyProgress(); } catch {} }
+        return { done, already };
+    }
+    function doFollowUp(fu, match) {
+        const name = `“${match.text}”`, where = match.label;
+        const say = t => addChatMessage("bot", t);
+        if (fu.op === "remove") { say(removeMatch(match) ? `Done! 🗑️ I removed ${name} from ${where}.` : `I couldn't remove ${name}. Please try again.`); return; }
+        if (fu.op === "show") {
+            const first = readTaskArray(match.refs[0].key).find(t => t.id === match.refs[0].id);
+            say(`Here it is: ${name} is on ${where}${first && first.completed ? " and it's already done ✅" : ", not done yet"}.`); rememberTasks(match.refs); return;
+        }
+        if (fu.op === "complete") {
+            const r = completeMatch(match);
+            say(r.done ? `Done! ✅ I marked ${name} as completed (${where}).` : r.already ? `${name} is already marked as completed.` : `I couldn't find ${name} any more.`); rememberTasks(match.refs); return;
+        }
+        if (fu.op === "rename") {
+            const clean = String(fu.text || "").replace(/\s+/g, " ").trim();
+            if (!clean) { say("What should the new name be?"); return; }
+            let renamed = 0, dup = false;
+            match.refs.forEach(ref => {
+                const list = readTaskArray(ref.key), task = list.find(t => t.id === ref.id);
+                if (!task) return;
+                if (list.some(t => t.id !== task.id && t.text.toLowerCase() === clean.toLowerCase() && !!t.oneDay === !!task.oneDay && (t.onDate || null) === (task.onDate || null))) { dup = true; return; }
+                task.text = clean; if (writeJson(ref.key, list)) renamed++;
+            });
+            if (renamed) { storageKey = activeListKey(); loadTasks(); renderTasks(); }
+            say(renamed ? `Done! ✏️ I renamed ${name} to “${clean}”.` : dup ? `There is already a task called “${clean}” there, so I changed nothing.` : `I couldn't rename ${name}.`); rememberTasks(match.refs); return;
+        }
+        if (fu.op === "time") { say(`I can't change a task's time from chat yet. Tap the clock icon next to ${name} in your list to set or change it. 🕒`); return; }
+        if (fu.op === "position") {
+            const key = match.refs[0].key, day = key.slice(key.lastIndexOf("_") + 1);
+            const list = key === dailyStorageKey ? "daily" : dayIds.indexOf(day) < 5 ? "weekdays" : "weekend";
+            const notes = applyChatActions([{ type: "move_task", text: match.text, list, position: fu.position }]);
+            say(notes.length ? notes.map(n => "✓ " + n).join("\n") : "I couldn't move that."); return;
+        }
+        if (fu.op === "daily") {
+            if (match.refs.every(r => r.key === dailyStorageKey) && !readTaskArray(dailyStorageKey).find(t => t.id === match.refs[0].id)?.oneDay) { say(`${name} is already a daily task.`); return; }
+            const notes = applyChatActions([{ type: "add_task", text: match.text, list: "daily" }]);
+            if (lastMade.length) { removeMatch(match); say(`Done! 🎉 ${name} is now a daily task (every day) and I removed the old copy from ${where}.`); }
+            else say(notes.join("\n") || "I couldn't change that."); return;
+        }
+        if (fu.op === "move") {
+            if (!fu.sched) { say(`Which day should I move ${name} to? For example: “move it to Sunday” or “move it to tomorrow”.`); return; }
+            const notes = applyChatActions([{ type: "add_task", text: match.text, ...scheduleToAction(fu.sched) }]);
+            if (lastMade.length) { removeMatch(match); say(`Done! 🎉 I moved ${name} from ${where}.\n${notes.map(n => "✓ " + n).join("\n")}`); }
+            else say(notes.length ? `I didn't move it. ${notes.join(" ")}` : "I couldn't move that.");
+        }
+    }
+    function runFollowUp(fu, active) {
+        let { alive, gone } = recentMatches();
+        if (!alive.length && !gone.length && active) alive = findTasksByText(active.text).map(m => ({ text: m.text, refs: m.refs, label: m.label }));
+        if (!alive.length) {
+            if (gone.length) addChatMessage("bot", fu.op === "remove" ? `“${gone[0]}” is already removed. ✅ Nothing else was changed.` : `I can't find “${gone[0]}” any more, it was probably removed already.`);
+            else addChatMessage("bot", "I'm not sure which task you mean yet. 🤔 Tell me a few words from it, for example “remove gym” or “mark gym as done”.");
+            return;
+        }
+        if (alive.length === 1) { doFollowUp(fu, alive[0]); return; }
+        const list = readChat();
+        const picks = alive.slice(0, 4);
+        list.push({ id: makeId(), role: "bot", text: "You added more than one task a moment ago. Which one do you mean?", ts: Date.now(),
+            choices: [...picks.map((m, i) => ({ label: `${m.text.slice(0, 28)} (${m.label.slice(0, 24)})`, list: "fu" + i })), { label: "Cancel", list: "no" }], followUp: { fu, matches: picks } });
+        writeJson(chatKey, list.slice(-200));
+        refreshChat();
+    }
+    function chooseFollowUp(message, choice) {
+        updateChatMessage(message.id, { chosen: choice.list });
+        if (choice.list === "no") { addChatMessage("bot", "Okay, I left everything as it is. 😊"); return; }
+        const match = message.followUp.matches[Number(choice.list.slice(2))];
+        if (!match) { addChatMessage("bot", "I couldn't find that task any more."); return; }
+        doFollowUp(message.followUp.fu, match);
+    }
+    // The AI could not answer: say so honestly and offer Retry. Nothing is guessed.
+    function smallTalkOnly(text) { return localBrain(text); }
+    function showAiFailure(text, result) {
+        const quick = smallTalkOnly(text);
+        if (quick) { addChatMessage("bot", quick); return; }
+        const list = readChat();
+        if (result && result.notConfigured) {
+            list.push({ id: makeId(), role: "bot", text: "The AI service isn't connected on this site yet (the server key is missing), so I can't answer that one. I can still add, move, remove and complete tasks.", ts: Date.now(), isError: true });
+        } else {
+            const why = { timeout: "the AI took too long to answer", offline: "I couldn't connect (please check your internet)", rate: "too many requests were sent at once", busy: "the AI service is busy or unavailable right now" }[(result && result.failed)] || "the AI service didn't send an answer";
+            list.push({ id: makeId(), role: "bot", text: `I couldn't get an answer just now: ${why}. I didn't want to guess, so nothing was made up. Tap Retry to ask again. 🙏`, ts: Date.now(), isError: true,
+                choices: [{ label: "Retry", list: "retry" }], retry: { text, userId: currentUserMsgId } });
+        }
+        writeJson(chatKey, list.slice(-200));
+        refreshChat();
+    }
+    function retryChat(message) {
+        updateChatMessage(message.id, { chosen: "retry" });
+        if (chatBusy || !message.retry) return;
+        handleUserReply(message.retry.text, message.retry.userId);
+    }
+    async function handleUserReply(text, existingId, reply) {
         if (chatBusy) return;
-        const id = existingId || addChatMessage("user", text);
+        const id = existingId || addChatMessage("user", text, reply ? { replyTo: reply } : undefined);
         currentUserMsgId = id; createdRefs = [];
+        const own = readChat().find(m => m.id === id);
+        currentReply = own && own.replyTo ? own.replyTo : null;
         try { await processUserText(text); }
         finally {
             const mine = createdRefs.slice();
@@ -1595,8 +1834,16 @@ function initializeDashboard(initialAccount) {
         }
     }
     async function processUserText(text) {
-        const active = activeMissed();
+        let active = activeMissed();
+        const replied = currentReply ? readChat().find(m => m.id === currentReply.id) : null;
+        if (replied && replied.role === "bot") {
+            const target = replied.missedId ? readMissed().find(m => m.id === replied.missedId && m.reason === null) : null;
+            active = target || null;   // a reply to some other message is not the answer to the check-in
+        }
+        if (await handleRescheduleText(text)) return;
         if (/^(?:cancel|never mind|nevermind|forget it|stop)\b/i.test(text.trim()) && pendingAdd) { pendingAdd = null; addChatMessage("bot", "No problem, cancelled. 😊"); return; }
+        const follow = parseFollowUp(text);
+        if (follow && !(active && follow.op === "remove" && /^cancel/i.test(text.trim()))) { pendingAdd = null; runFollowUp(follow, active); return; }
         const move = parseMoveCommand(text);
         if (move && move.position !== null) {
             pendingAdd = null;
@@ -1640,10 +1887,7 @@ function initializeDashboard(initialAccount) {
         chatBusy = true; chatTyping = true; refreshChat();
         const result = await askAssistant(active);
         chatBusy = false; chatTyping = false;
-        if (!result || result.notConfigured) {
-            addChatMessage("bot", localBrain(text, !result));
-            return;
-        }
+        if (!result || result.failed || result.notConfigured) { showAiFailure(text, result); return; }
         const removals = result.actions.filter(a => a && a.type === "remove_task" && ((typeof a.text === "string" && a.text.trim()) || dayIds.includes((a.days || [])[0])));
         const notes = applyChatActions(result.actions.filter(a => !(a && a.type === "remove_task")));
         if (active && result.reasonGiven) recordReason(active, text);
@@ -1685,8 +1929,14 @@ function initializeDashboard(initialAccount) {
                 if (editFocus) { editFocus = false; setTimeout(() => { fit(); area.focus({ preventScroll: true }); area.setSelectionRange(area.value.length, area.value.length); }, 0); }
                 return;
             }
-            bubble.textContent = message.text;
-            if (message.role === "user") bubble.dataset.id = message.id;
+            if (message.replyTo) {
+                const q = document.createElement("span"); q.className = "chat-quote";
+                const who = document.createElement("b"); who.textContent = message.replyTo.role === "bot" ? "Daily Coach" : "You";
+                const snip = document.createElement("span"); snip.textContent = String(message.replyTo.text || "").slice(0, 140);
+                q.append(who, snip); bubble.appendChild(q);
+            }
+            bubble.appendChild(document.createTextNode(message.text));
+            if (message.role === "user" || !message.choices || message.retry) bubble.dataset.id = message.id;
             if (message.edited) { const mark = document.createElement("small"); mark.className = "chat-edited"; mark.textContent = " (edited)"; bubble.appendChild(mark); }
             log.appendChild(bubble);
             if (message.choices) {
@@ -1696,7 +1946,7 @@ function initializeDashboard(initialAccount) {
                     const b = document.createElement("button");
                     b.type = "button"; b.className = "chat-choice"; b.textContent = choice.label;
                     if (message.chosen) { b.disabled = true; if (message.chosen === choice.list) b.classList.add("picked"); }
-                    else b.addEventListener("click", () => message.removeMatches ? chooseRemove(message, choice) : message.reschedule ? chooseReschedule(message, choice) : chooseList(message, choice));
+                    else b.addEventListener("click", () => message.retry ? retryChat(message) : message.followUp ? chooseFollowUp(message, choice) : message.removeMatches ? chooseRemove(message, choice) : message.reschedule ? chooseReschedule(message, choice) : chooseList(message, choice));
                     row.appendChild(b);
                 });
                 log.appendChild(row);
@@ -1742,6 +1992,53 @@ function initializeDashboard(initialAccount) {
         chatUi.fab.setAttribute("aria-expanded", "false");
     }
     // Voice input: speech is turned into text in the chat box; the user presses Enter to send.
+    // ---- Reply to a message (swipe right on a phone, or choose Reply in the menu) ----
+    let replyTarget = null, currentReply = null;
+    function paintReplyBar() {
+        const bar = chatPanel.querySelector("#chatReplyBar"); if (!bar) return;
+        bar.hidden = !replyTarget;
+        if (replyTarget) { bar.querySelector("b").textContent = replyTarget.role === "bot" ? "Replying to Daily Coach" : "Replying to yourself"; bar.querySelector("span").textContent = replyTarget.text; }
+        fitChatToViewport();
+    }
+    function startReply(id) {
+        const message = readChat().find(m => m.id === id);
+        if (!message) return;
+        replyTarget = { id: message.id, role: message.role, text: String(message.text).replace(/\s+/g, " ").slice(0, 140) };
+        paintReplyBar();
+        chatUi.input.focus({ preventScroll: true });
+    }
+    function clearReply() { replyTarget = null; paintReplyBar(); }
+    function setupSwipeReply() {
+        const log = chatUi.log;
+        let el = null, x0 = 0, y0 = 0, dx = 0, tracking = false, locked = false;
+        const finish = () => {
+            if (el) {
+                const go = locked && dx >= 56;
+                el.style.transition = "transform .2s"; el.style.transform = ""; el.classList.remove("swipe-ready");
+                if (go) { try { if (navigator.vibrate) navigator.vibrate(15); } catch {} startReply(el.dataset.id); }
+            }
+            el = null; tracking = false; locked = false; dx = 0;
+        };
+        log.addEventListener("pointerdown", event => {
+            if (event.pointerType === "mouse") return;   // on a computer use the right-click menu
+            const bubble = event.target.closest && event.target.closest(".chat-msg[data-id]");
+            if (!bubble || bubble.classList.contains("chat-editing")) return;
+            el = bubble; x0 = event.clientX; y0 = event.clientY; dx = 0; tracking = true; locked = false;
+        });
+        log.addEventListener("pointermove", event => {
+            if (!tracking) return;
+            const mx = event.clientX - x0, my = event.clientY - y0;
+            if (!locked) {
+                if (Math.abs(my) > 12 && Math.abs(my) > Math.abs(mx)) { tracking = false; el = null; return; }
+                if (mx > 10 && mx > Math.abs(my) * 1.5) { locked = true; try { log.setPointerCapture(event.pointerId); } catch {} }
+                else return;
+            }
+            dx = Math.max(0, Math.min(mx, 80));
+            el.style.transition = "none"; el.style.transform = `translateX(${dx}px)`; el.classList.toggle("swipe-ready", dx >= 56);
+        });
+        ["pointerup", "pointercancel"].forEach(name => log.addEventListener(name, finish));
+        chatPanel.querySelector("#chatReplyCancel").addEventListener("click", clearReply);
+    }
     // ---- Edit / delete your own messages (long-press on a phone, right-click or hold on a computer) ----
     let menuEl = null, menuOpenedAt = 0, editingId = null, editDraft = "", editFocus = false;
     function closeMessageMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
@@ -1760,12 +2057,15 @@ function initializeDashboard(initialAccount) {
     }
     function openMessageMenu(id, x, y) {
         const message = readChat().find(m => m.id === id);
-        if (!message || message.role !== "user") return;
+        if (!message) return;
         closeMessageMenu();
         menuEl = document.createElement("div");
         menuEl.className = "chat-menu"; menuEl.setAttribute("role", "menu"); menuEl.setAttribute("aria-label", "Message options");
-        menuButton("Edit message", () => { closeMessageMenu(); startEdit(id); });
-        menuButton("Delete message", () => showDeleteConfirm(id, x, y), true);
+        menuButton("Reply", () => { closeMessageMenu(); startReply(id); });
+        if (message.role === "user") {
+            menuButton("Edit message", () => { closeMessageMenu(); startEdit(id); });
+            menuButton("Delete message", () => showDeleteConfirm(id, x, y), true);
+        }
         document.body.appendChild(menuEl); menuOpenedAt = performance.now();
         placeMenu(x, y);
         menuEl.querySelector("button").focus({ preventScroll: true });
@@ -1817,6 +2117,7 @@ function initializeDashboard(initialAccount) {
         const log = chatUi.log;
         let timer = null, startX = 0, startY = 0, fired = false;
         const bubbleOf = target => target && target.closest ? target.closest(".chat-user[data-id]") : null;
+        const anyBubble = target => target && target.closest ? target.closest(".chat-msg[data-id]") : null;
         const cancel = () => { clearTimeout(timer); timer = null; };
         log.addEventListener("pointerdown", event => {
             if (event.button > 0) return;
@@ -1828,7 +2129,7 @@ function initializeDashboard(initialAccount) {
         log.addEventListener("pointermove", event => { if (timer && Math.hypot(event.clientX - startX, event.clientY - startY) > 10) cancel(); });
         ["pointerup", "pointercancel", "pointerleave"].forEach(name => log.addEventListener(name, cancel));
         log.addEventListener("contextmenu", event => {
-            const bubble = bubbleOf(event.target);
+            const bubble = anyBubble(event.target);
             if (!bubble) return;
             event.preventDefault(); cancel();
             if (bubble.classList.contains("chat-editing")) return;
@@ -1851,12 +2152,18 @@ function initializeDashboard(initialAccount) {
         let voiceLang = "en-IN", recognition = null;
         const paint = () => { langButton.textContent = voiceLang === "ta-IN" ? "தமிழ்" : "EN"; };
         paint();
+        let micState = "unknown";   // from the Permissions API where the browser has it; speech recognition itself asks once, only after a tap
+        try { if (navigator.permissions && navigator.permissions.query) navigator.permissions.query({ name: "microphone" }).then(s => { micState = s.state; s.onchange = () => { micState = s.state; }; }).catch(() => {}); } catch {}
+        const MIC_HELP = "The microphone is blocked for this site, so I can't hear you. \uD83C\uDFA4 To turn it on: on Android/Chrome tap the lock icon in the address bar \u2192 Permissions \u2192 Microphone \u2192 Allow. On iPhone open Settings \u2192 Apps \u2192 Safari \u2192 Microphone and choose Allow, then reload. I only use the microphone when you tap the mic button, and never the camera. You can type instead any time.";
+        document.addEventListener("visibilitychange", () => { if (document.hidden) stopVoice(); });
+        window.addEventListener("pagehide", () => stopVoice());
         let session = 0;
         stopVoice = () => { session++; if (recognition) { try { recognition.abort(); } catch {} recognition = null; } mic.classList.remove("listening"); mic.setAttribute("aria-pressed", "false"); };
         langButton.addEventListener("click", () => { voiceLang = voiceLang === "ta-IN" ? "en-IN" : "ta-IN"; try { localStorage.setItem(langKey, voiceLang); } catch {} paint(); if (recognition) recognition.stop(); });
         mic.addEventListener("click", () => {
             if (recognition) { try { recognition.stop(); } catch { try { recognition.abort(); } catch {} recognition = null; mic.classList.remove("listening"); } return; }
             if (!Recognition) { addChatMessage("bot", "Voice input isn't supported in this browser. You can use the microphone on your keyboard, or open the app in Chrome or Safari."); return; }
+            if (micState === "denied") { addChatMessage("bot", MIC_HELP); return; }
             let failed = "";
             const mine = ++session;
             const base = chatUi.input.value.trim();
@@ -1868,7 +2175,7 @@ function initializeDashboard(initialAccount) {
             rec.onend = () => {
                 if (mine !== session) return;
                 recognition = null; mic.classList.remove("listening"); mic.setAttribute("aria-pressed", "false");
-                if (failed === "not-allowed" || failed === "service-not-allowed") { addChatMessage("bot", "I need microphone permission to hear you. Please allow the microphone for this site and try again."); return; }
+                if (failed === "not-allowed" || failed === "service-not-allowed") { micState = "denied"; addChatMessage("bot", MIC_HELP); return; }
                 const heard = chatUi.input.value.trim().replace(/\s+/g, " ");
                 if (!heard) { if (failed && failed !== "aborted") showToast("I didn't catch that. Tap the mic and speak again.", "!"); return; }
                 chatUi.input.value = heard; autosizeChat();
@@ -1886,7 +2193,7 @@ function initializeDashboard(initialAccount) {
         const chatPanel = document.createElement("section");
         chatPanel.id = "chatPanel"; chatPanel.className = "chat-panel"; chatPanel.hidden = true;
         chatPanel.setAttribute("role", "dialog"); chatPanel.setAttribute("aria-label", "Daily coach chat");
-        chatPanel.innerHTML = `<header class="chat-header"><button type="button" class="icon-button chat-max" id="chatMax" aria-label="Maximize chat" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button><div><strong>Daily Coach</strong><small>Checks in on tasks you miss</small></div><button type="button" class="icon-button chat-close" aria-label="Close chat">×</button></header><div class="chat-log" id="chatLog" aria-live="polite"></div><form class="chat-form" id="chatForm" novalidate><textarea id="chatInput" rows="1" maxlength="1000" placeholder="Type a message…" autocomplete="off" enterkeyhint="send" aria-label="Message Daily Coach"></textarea><button class="chat-mic" id="chatMic" type="button" aria-label="Speak your message"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button class="chat-send" type="submit" aria-label="Send">➤</button></form>`;
+        chatPanel.innerHTML = `<header class="chat-header"><button type="button" class="icon-button chat-max" id="chatMax" aria-label="Maximize chat" aria-pressed="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button><div><strong>Daily Coach</strong><small>Checks in on tasks you miss</small></div><button type="button" class="icon-button chat-close" aria-label="Close chat">×</button></header><div class="chat-log" id="chatLog" aria-live="polite"></div><div class="chat-replybar" id="chatReplyBar" hidden><div><b></b><span></span></div><button type="button" id="chatReplyCancel" aria-label="Cancel reply">×</button></div><form class="chat-form" id="chatForm" novalidate><textarea id="chatInput" rows="1" maxlength="1000" placeholder="Type a message…" autocomplete="off" enterkeyhint="send" aria-label="Message Daily Coach"></textarea><button class="chat-mic" id="chatMic" type="button" aria-label="Speak your message"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button><button class="chat-send" type="submit" aria-label="Send">➤</button></form>`;
         const popup = document.createElement("div");
         popup.className = "chat-popup"; popup.hidden = true; popup.setAttribute("role", "status");
         popup.innerHTML = '<button type="button" class="chat-popup-open"><span class="chat-popup-text"></span></button><button type="button" class="chat-popup-close" aria-label="Dismiss">✕</button>';
@@ -1913,9 +2220,10 @@ function initializeDashboard(initialAccount) {
             stopVoice();
             chatUi.input.value = ""; autosizeChat();
             chatUi.input.blur();   // closes the phone keyboard; tapping the box opens it again
-            handleUserReply(text);
+            const reply = replyTarget; clearReply();
+            handleUserReply(text, undefined, reply);
         });
-        setupMessageMenu();
+        setupMessageMenu(); setupSwipeReply();
         chatUi.input.addEventListener("input", autosizeChat);
         chatUi.input.addEventListener("keydown", event => {
             // On a computer Enter sends and Shift+Enter makes a new line. On a phone Enter makes a new line.
@@ -1970,9 +2278,92 @@ function initializeDashboard(initialAccount) {
     function getTaskSchedule() {
         const parts=selectedTimeParts("taskHour","taskMinute","taskAmPm"); const now=new Date();
         let scheduled=new Date(now.getFullYear(),now.getMonth(),now.getDate(),parts.hours,parts.minutes,0,0);
-        const tomorrow=scheduled.getTime()<=now.getTime(); if(tomorrow)scheduled.setDate(scheduled.getDate()+1);
-        return {scheduledAt:scheduled.getTime(), tomorrow, label:timeLabel(scheduled)};
+        let tomorrow=false, dayName="";
+        if(selectedView!=="daily"){
+            // A time set on a weekday/weekend list means the next time THAT weekday comes round (e.g. Saturday 6:00 PM).
+            const target=dayIds.indexOf(selectedDay), nowIdx=(now.getDay()+6)%7;
+            let add=(target-nowIdx+7)%7; if(add===0&&scheduled.getTime()<=now.getTime()) add=7;
+            scheduled.setDate(scheduled.getDate()+add);
+            dayName=scheduled.toLocaleDateString(undefined,{weekday:"long"}); tomorrow=add===1;
+        } else { tomorrow=scheduled.getTime()<=now.getTime(); if(tomorrow)scheduled.setDate(scheduled.getDate()+1); }
+        return {scheduledAt:scheduled.getTime(), tomorrow, dayName, label:timeLabel(scheduled)};
     }
+
+    // ---- Background notifications (Web Push): the server sends them at the exact time, even if the app is closed. ----
+    const PUSH_SYNC_KEY = `todoDaily_pushSynced_${email}`;
+    function b64urlToBytes(b64) { const pad = "=".repeat((4 - b64.length % 4) % 4); const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(raw, c => c.charCodeAt(0)); }
+    function ymdKey(d) { return `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,"0")}${String(d.getDate()).padStart(2,"0")}`; }
+    function computePushEvents() {
+        const now = Date.now(), events = [], today = new Date(), todayDateKey = dateKey(today);
+        try { reminders.forEach(r => { const at = Number(r.timestamp); if (r.notified || r.missedNotified || !Number.isFinite(at) || at < now - 60000) return; events.push({ id: `r:${r.id}`, at, title: `Reminder: ${r.title}`, body: "It's time for your reminder.", tag: `reminder-${r.id}` }); }); } catch {}
+        const lists = [{ key: dailyStorageKey, day: null }, ...dayIds.map(d => ({ key: `${weekTasksKey}_${d}`, day: d }))];
+        for (const { key, day } of lists) {
+            for (const task of readTaskArray(key)) {
+                const sched = Number(task.scheduledAt);
+                if (!task.completed && Number.isFinite(sched)) {
+                    const due = Number(task.snoozeUntil) || sched;
+                    if (due >= now - 60000 && (!task.timeNotified || task.snoozeUntil)) events.push({ id: `t:${task.id}:${due}`, at: due, title: "TO DO Daily", body: `Time to start: ${task.text}, ${username}!`, tag: `task-${task.id}` });
+                }
+                const a = task.alarm;
+                if (a && Number.isFinite(Number(a.hour)) && Number.isFinite(Number(a.minute))) {
+                    const repeat = !!a.repeatDaily;
+                    const span = day ? 8 : 14; let count = 0;
+                    for (let i = 0; i < span * (day ? 7 : 1) && count < span; i++) {
+                        const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() + i, Number(a.hour), Number(a.minute), 0, 0);
+                        if (day && dayIds[(d.getDay() + 6) % 7] !== day) continue;
+                        const isToday = i === 0;
+                        if (d.getTime() < now - 60000) continue;
+                        if (isToday && (task.completed || task.alarmCancelledDate === todayDateKey || a.lastFiredDate === todayDateKey || task.alarmStoppedDate === todayDateKey)) { if (!repeat) break; continue; }
+                        events.push({ id: `a:${task.id}:${ymdKey(d)}`, at: d.getTime(), title: "TO DO Daily", body: `Alarm: ${task.text}`, tag: `alarm-${task.id}` });
+                        count++; if (!repeat) break;
+                    }
+                }
+            }
+        }
+        events.sort((x, y) => x.at - y.at);
+        return events.slice(0, 300);
+    }
+    async function ensurePushSubscription() {
+        if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window) || Notification.permission !== "granted") return null;
+        const reg = await navigator.serviceWorker.ready;
+        const keyRes = await fetch("/api/push-key", { cache: "no-store" });
+        if (!keyRes.ok) return null;
+        const { key } = await keyRes.json();
+        if (!key) return null;
+        let sub = await reg.pushManager.getSubscription();
+        if (sub) {
+            const cur = sub.options && sub.options.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null;
+            const want = b64urlToBytes(key);
+            if (cur && (cur.length !== want.length || cur.some((v, i) => v !== want[i]))) { await sub.unsubscribe().catch(() => {}); sub = null; }
+        }
+        if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(key) });
+        return sub;
+    }
+    let pushSyncTimer = null, pushSyncing = false, pushSyncAgain = false;
+    async function syncPushNow() {
+        if (pushSyncing) { pushSyncAgain = true; return; }
+        pushSyncing = true;
+        try {
+            const sub = await ensurePushSubscription();
+            if (!sub) return;
+            const events = computePushEvents();
+            const res = await fetch("/api/push-sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subscription: sub.toJSON(), events }) });
+            if (res.ok) { try { localStorage.setItem(PUSH_SYNC_KEY, String(Date.now())); } catch {} }
+        } catch {} finally { pushSyncing = false; if (pushSyncAgain) { pushSyncAgain = false; schedulePushSync(); } }
+    }
+    function schedulePushSync(delay = 2000) { clearTimeout(pushSyncTimer); pushSyncTimer = setTimeout(syncPushNow, delay); }
+    window.todoDailySyncPush = schedulePushSync;
+    (function watchStorageForPush() {
+        const em = email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const watched = new RegExp(`^todoDaily_(tasks_${em}|weekTasks_${em}_[a-z]{3}|reminders_${em})$`);
+        const original = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (k, v) { const r = original.call(this, k, v); try { if (this === localStorage && watched.test(String(k))) schedulePushSync(); } catch {} return r; };
+    })();
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") schedulePushSync(500); });
+    setTimeout(schedulePushSync, 1500);
+    // Permission can be granted later through the banner; pick that up and subscribe.
+    let lastPushPermission = ("Notification" in window) ? Notification.permission : "denied";
+    setInterval(() => { if (!("Notification" in window)) return; if (Notification.permission !== lastPushPermission) { lastPushPermission = Notification.permission; if (lastPushPermission === "granted") schedulePushSync(300); } }, 3000);
     function themedNotificationIcon() {
         try {
             const accent = (getComputedStyle(document.documentElement).getPropertyValue("--accent") || "#e50914").trim() || "#e50914";

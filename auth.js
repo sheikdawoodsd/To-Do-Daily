@@ -150,58 +150,34 @@ form.addEventListener("submit", event => {
 
     if (!valid) return;
 
-    let accounts = readAccounts();
+    submitCloud(email, password);
+});
 
-    if (mode === "signup") {
-        if (accounts[email]) {
-            $("formError").textContent =
-                "This email is already registered. Please login.";
-            return;
-        }
-
-        // DEMO ONLY: never store plain-text passwords in a real app.
-        const code = String(Math.floor(100000 + Math.random() * 900000));
-
-        accounts[email] = {
-            password,
-            verified: false,
-            verificationCode: code,
-            verificationExpires: Date.now() + 10 * 60 * 1000,
-            profileComplete: false,
-            username: "",
-            dob: "",
-            gender: ""
-        };
-
-        try {
+async function submitCloud(email, password) {
+    const button = form.querySelector("button[type=submit]");
+    const setBusy = busy => { if (button) button.disabled = busy; $("submitText").textContent = busy ? "Please wait..." : (mode === "login" ? "Sign in" : "Create account"); };
+    if (!window.TDCloud || !window.TDCloud.available) { $("formError").textContent = "Could not reach the server. Check your internet and reload."; return; }
+    setBusy(true);
+    try {
+        const accounts = readAccounts();
+        if (mode === "signup") {
+            const res = await TDCloud.signUp(email, password);
+            if (res.error) { $("formError").textContent = res.error; return; }
+            accounts[email] = { verified: true, profileComplete: false, username: "", dob: "", gender: "" };
             localStorage.setItem("todoDaily_accounts", JSON.stringify(accounts));
             setSession(email);
-            window.location.href = "verify.html";
-        } catch {
-            $("formError").textContent =
-                "Could not save your account. Check browser storage.";
-        }
-        return;
-    }
-
-    const account = accounts[email];
-
-    if (!account || account.password !== password) {
-        $("formError").textContent = "Incorrect email or password.";
-        return;
-    }
-
-    try {
-        setSession(email);
-
-        if (!account.verified) {
-            window.location.href = "verify.html";
-        } else if (!account.profileComplete) {
             window.location.href = "profile.html";
-        } else {
-            window.location.href = "todo.html";
+            return;
         }
+        const res = await TDCloud.signIn(email, password);
+        if (res.error) { $("formError").textContent = res.error; return; }
+        const latest = readAccounts();
+        if (!latest[email]) latest[email] = { verified: true, profileComplete: false, username: "", dob: "", gender: "" };
+        latest[email].verified = true;
+        localStorage.setItem("todoDaily_accounts", JSON.stringify(latest));
+        setSession(email);
+        window.location.href = latest[email].profileComplete ? "todo.html" : "profile.html";
     } catch {
-        $("formError").textContent = "Unable to create a session.";
-    }
-});
+        $("formError").textContent = "Something went wrong. Please try again.";
+    } finally { setBusy(false); }
+}

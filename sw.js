@@ -1,10 +1,10 @@
 "use strict";
 // Service worker: lets TO DO Daily open fast and work offline.
 // Bump CACHE_VERSION whenever the app files change.
-const CACHE_VERSION = "todo-daily-v12";
+const CACHE_VERSION = "todo-daily-v16";
 const SHELL = [
     "/", "index.html", "verify.html", "profile.html", "todo.html", "account.html",
-    "style.css", "auth.js", "verify.js", "profile.js", "todo.js", "account.js", "config.js", "pwa.js",
+    "style.css", "auth.js", "verify.js", "profile.js", "todo.js", "account.js", "config.js", "pwa.js", "emoji.js", "cloud.js",
     "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"
 ];
 
@@ -61,4 +61,23 @@ self.addEventListener("notificationclick", event => {
         for (const client of list) { if ("focus" in client) return client.focus(); }
         return self.clients.openWindow(target);
     }));
+});
+
+// Web Push: the server sends a message at the exact time of a reminder/task/alarm, even when the app is closed.
+// iOS requires every push to show a notification, so one is always shown.
+self.addEventListener("push", event => {
+    let data = {};
+    try { data = event.data ? event.data.json() : {}; } catch { try { data = { body: event.data.text() }; } catch {} }
+    const title = String(data.title || "TO DO Daily").slice(0, 120);
+    const options = {
+        body: String(data.body || "").slice(0, 300),
+        icon: "icons/icon-192.png",
+        badge: "icons/icon-192.png",
+        tag: String(data.tag || "todo-daily"),
+        renotify: true,
+        silent: false,
+        vibrate: [300, 150, 300, 150, 600],
+        data: { url: "todo.html" }
+    };
+    event.waitUntil(self.registration.showNotification(title, options));
 });
