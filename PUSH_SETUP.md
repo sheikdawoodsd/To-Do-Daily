@@ -17,6 +17,6 @@ Flow: the app syncs its upcoming events to `/api/push-sync` -> a 1-minute schedu
 # Cloud accounts (Supabase)
 Each email is a real Supabase Auth account (password hashed by Supabase). The person's data is one row in `public.user_data` (row-level security: a signed-in user can only read/write/delete their own row). The URL and publishable key in `cloud.js` are public by design.
 
-One-time dashboard step: Authentication -> Sign In / Providers -> Email -> turn OFF "Confirm email" (no email code is used). Sign-up shows a clear message if it is still on.
+Sign-up goes through the Supabase Edge Function `signup` (creates an already-confirmed account, 8 requests/min per IP), so the dashboard "Confirm email" setting does not matter.
 
 Behaviour: data is cached on the phone and synced to the server after every change; opening the app on another device pulls the newest data; logging out saves first, then removes the data from that phone. Google sign-in accounts stay on-device only (not yet cloud-synced).
