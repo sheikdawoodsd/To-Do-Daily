@@ -1833,7 +1833,21 @@ function initializeDashboard(initialAccount) {
             requestAnimationFrame(() => { if (chatUi) chatUi.log.scrollTop = chatUi.log.scrollHeight; });
         }
     }
+    // Speech-to-text writes sound-alike words wrongly ("2"/"two"/"too" for "to", "4" for "for", "ad" for "add",
+    // "Fri day" for "Friday"). Fix them from grammar context so quantities like "2 liters" stay untouched.
+    function normalizeSpeech(input) {
+        let t = String(input || "");
+        const DAY = "(?:mon|tue|tues|wed|wednes|thu|thur|thurs|fri|sat|satur|sun)(?:day)?s?";
+        const DEST = "(?:" + DAY + "|tomorrow|today|tonight|daily|weekdays?|week days?|weekend|everyday|every day|my\\s+(?:plan|list|day)|the\\s+(?:daily|week|weekend|plan|list|today))\\b";
+        t = t.replace(/\b(mon|tues?|wednes|thurs?|fri|satur|sun)\s+day\b/gi, "$1day");                 // "Fri day" -> "Friday"
+        t = t.replace(/^\s*(?:ad|at|had)\s+(?=(?:a\s+|the\s+|new\s+)?(?:task\b|\d|[a-z]+\s+(?:to|2|too|two)\b))/i, "add ");
+        t = t.replace(new RegExp("\\b(?:2|two|too)\\s+(?=" + DEST + ")", "gi"), "to ");               // "... 2 Friday" -> "... to Friday"
+        t = t.replace(new RegExp("\\b(?:4|four)\\s+(?=" + DAY + "\\b)", "gi"), "for ");              // "... 4 Friday" -> "... for Friday"
+        t = t.replace(/([a-z])\s+(?:2|too)\s+(?=(?:the|my|a|an|me|him|her|them|us|do|be|go|get|see|buy|call|read|make|take|have|study|finish|complete|check|send|meet|visit|pay|book|clean|wash|cook)\b)/gi, "$1 to ");
+        return t.replace(/\s{2,}/g, " ").trim();
+    }
     async function processUserText(text) {
+        text = normalizeSpeech(text) || text;
         let active = activeMissed();
         const replied = currentReply ? readChat().find(m => m.id === currentReply.id) : null;
         if (replied && replied.role === "bot") {
