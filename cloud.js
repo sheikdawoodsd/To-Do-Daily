@@ -126,7 +126,12 @@
             // The server creates the account already confirmed (no email code), then we sign in.
             try {
                 const res = await fetch(SUPABASE_URL + "/functions/v1/signup", { method: "POST", headers: { "Content-Type": "application/json", apikey: SUPABASE_KEY }, body: JSON.stringify({ email, password }) });
-                if (res.status === 409) return { error: "This email is already registered. Please login." };
+                if (res.status === 409) {
+                    // Already registered: do not create again, just sign in with the password given.
+                    const li = await window.TDCloud.signIn(email, password);
+                    if (li.ok) return { ok: true, existing: true, found: li.found };
+                    return { error: "This email is already registered. Please login with your password." };
+                }
                 if (res.status === 429) return { error: "Too many attempts. Please wait a minute and try again." };
                 if (res.status === 400) return { error: "Please check your email and password (at least 6 characters)." };
                 if (!res.ok) return { error: "Could not create the account. Please try again." };

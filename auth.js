@@ -163,14 +163,18 @@ async function submitCloud(email, password) {
         if (mode === "signup") {
             const res = await TDCloud.signUp(email, password);
             if (res.error) { $("formError").textContent = res.error; return; }
-            accounts[email] = { verified: true, profileComplete: false, username: "", dob: "", gender: "" };
-            localStorage.setItem("todoDaily_accounts", JSON.stringify(accounts));
-            setSession(email);
-            window.location.href = "profile.html";
-            return;
+            if (!res.existing) {
+                accounts[email] = { verified: true, profileComplete: false, username: "", dob: "", gender: "" };
+                localStorage.setItem("todoDaily_accounts", JSON.stringify(accounts));
+                setSession(email);
+                window.location.href = "profile.html";
+                return;
+            }
+            // The email already had an account: this was really a login (already done), so continue like one.
+        } else {
+            const res = await TDCloud.signIn(email, password);
+            if (res.error) { $("formError").textContent = res.error; return; }
         }
-        const res = await TDCloud.signIn(email, password);
-        if (res.error) { $("formError").textContent = res.error; return; }
         const latest = readAccounts();
         if (!latest[email]) latest[email] = { verified: true, profileComplete: false, username: "", dob: "", gender: "" };
         latest[email].verified = true;
