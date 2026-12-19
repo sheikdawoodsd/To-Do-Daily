@@ -1846,11 +1846,19 @@ function initializeDashboard(initialAccount) {
         let t = String(input || "");
         const DAY = "(?:mon|tue|tues|wed|wednes|thu|thur|thurs|fri|sat|satur|sun)(?:day)?s?";
         const DEST = "(?:" + DAY + "|tomorrow|today|tonight|daily|weekdays?|week days?|weekend|everyday|every day|my\\s+(?:plan|list|day)|the\\s+(?:daily|week|weekend|plan|list|today))\\b";
+        t = t.replace(/\b(?:to|2|two|too)\s+morrow\b/gi, "tomorrow").replace(/\b(?:to|2|two|too)\s+night\b/gi, "tonight").replace(/\b(?:to|2|two|too)\s+day\s*$/i, "today").replace(/\bweek\s+end(s?)\b/gi, "weekend$1");
+        t = t.replace(/\bwed\s*nes\s*day\b/gi, "Wednesday").replace(/\bwens\s*day\b/gi, "Wednesday");
         t = t.replace(/\b(mon|tues?|wednes|thurs?|fri|satur|sun)\s+day\b/gi, "$1day");                 // "Fri day" -> "Friday"
+        t = t.replace(/^\s*ad\s+(?=[a-z0-9])/i, "add ");
         t = t.replace(/^\s*(?:ad|at|had)\s+(?=(?:a\s+|the\s+|new\s+)?(?:task\b|\d|[a-z]+\s+(?:to|2|too|two)\b))/i, "add ");
         t = t.replace(new RegExp("\\b(?:2|two|too)\\s+(?=" + DEST + ")", "gi"), "to ");               // "... 2 Friday" -> "... to Friday"
         t = t.replace(new RegExp("\\b(?:4|four)\\s+(?=" + DAY + "\\b)", "gi"), "for ");              // "... 4 Friday" -> "... for Friday"
         t = t.replace(/([a-z])\s+(?:2|too)\s+(?=(?:the|my|a|an|me|him|her|them|us|do|be|go|get|see|buy|call|read|make|take|have|study|finish|complete|check|send|meet|visit|pay|book|clean|wash|cook)\b)/gi, "$1 to ");
+        t = t.replace(/\b(want|need|wanna|have|going|like|how|able|try|trying|forgot|forget|remember|supposed|ready)\s+(?:2|too|two)\s+(?=[a-z])/gi, "$1 to ");   // "I want 2 add" -> "I want to add"
+        t = t.replace(/\b(?:two'?s|to'?s|tews)\s*day\b/gi, "Tuesday");
+        // Politeness / intention frames: "can you add ...", "I want to add ...", "please could you remove it" -> the command itself.
+        const VERB = "(?:add|create|put|remove|delete|erase|drop|clear|cancel|move|shift|mark|complete|finish|tick|rename|change|show|open|schedule|reschedule|postpone|make|set)";
+        for (let i = 0; i < 2; i++) t = t.replace(new RegExp("^(?:(?:hey|hi|hello|ok|okay|so|then|well|now|and|also)[\\s,]+)?(?:(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?|please\\s+|pls\\s+|i\\s+(?:want|need|would like|wanna|'d like)\\s+(?:you\\s+)?to\\s+|i'?d\\s+like\\s+(?:you\\s+)?to\\s+|let'?s\\s+|lets\\s+|you\\s+(?:can|should|must|have to)\\s+|just\\s+)(?=" + VERB + "\\b)", "i"), "");
         return t.replace(/\s{2,}/g, " ").trim();
     }
     async function processUserText(text) {
