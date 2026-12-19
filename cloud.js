@@ -123,9 +123,16 @@
         available: !!client,
         async signUp(email, password) {
             if (!client) return { error: "Cloud service is not available right now." };
-            const { data, error } = await client.auth.signUp({ email, password });
+            // The server creates the account already confirmed (no email code), then we sign in.
+            try {
+                const res = await fetch(SUPABASE_URL + "/functions/v1/signup", { method: "POST", headers: { "Content-Type": "application/json", apikey: SUPABASE_KEY }, body: JSON.stringify({ email, password }) });
+                if (res.status === 409) return { error: "This email is already registered. Please login." };
+                if (res.status === 429) return { error: "Too many attempts. Please wait a minute and try again." };
+                if (res.status === 400) return { error: "Please check your email and password (at least 6 characters)." };
+                if (!res.ok) return { error: "Could not create the account. Please try again." };
+            } catch { return { error: "No internet connection. Please try again." }; }
+            const { error } = await client.auth.signInWithPassword({ email, password });
             if (error) return { error: mapError(error) };
-            if (!data.session) return { error: data.user && data.user.identities && data.user.identities.length === 0 ? "This email is already registered. Please login." : "Email confirmation is switched on in the server. Ask the app owner to turn it off." };
             return { ok: true };
         },
         async signIn(email, password) {
