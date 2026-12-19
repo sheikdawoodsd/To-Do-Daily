@@ -1146,6 +1146,12 @@ function initializeDashboard(initialAccount) {
         return dateKey(base);
     }
     const niceDate = key => new Date(`${key}T12:00:00`).toLocaleDateString("en-US", { weekday: "long", day: "numeric", month: "short" });
+    // A task title must never end (or start) with a leftover connecting word such as "to"/"on"/"for" from "add X to Friday".
+    function tidyTaskText(t) {
+        let x = String(t || "").trim();
+        for (let i = 0; i < 3; i++) x = x.replace(/[\s,;:]+(?:to|too|on|onto|into|for|in|at|by|and)\s*$/i, "").replace(/^(?:to|on|for)\s+(?=\S)/i, "").trim();
+        return x;
+    }
     function parseSchedule(body) {
         let text = " " + body + " ", once = false, recurring = false, week = null, days = [], daily = false, today = false;
         const take = (re, fn) => { text = text.replace(re, (...m) => { fn(m); return " "; }); };
@@ -1294,6 +1300,7 @@ function initializeDashboard(initialAccount) {
         const parsed = parseSchedule(body);
         let sched = null;
         if (parsed) { body = parsed.text; sched = parsed.sched; if (sched.kind === "daily" && !list) list = "daily"; if (sched.kind === "today" && !list) list = "today"; }
+        body = tidyTaskText(body);
         if (!body || body.length > 200) return null;
         return { text: body, list, position, sched: sched && sched.kind === "days" ? sched : null };
     }
@@ -1474,7 +1481,7 @@ function initializeDashboard(initialAccount) {
         actions.forEach(rawAction => {
             let action = rawAction;
             if (!action || typeof action !== "object") return;
-            const text = clean(action.text);
+            const text = /^add_/.test(action.type) ? tidyTaskText(clean(action.text)) : clean(action.text);
             if (action.type === "add_task" && action.list === "today") action = { ...action, type: "add_today_task" };
             if (action.type === "add_today_task" && text) {
                 const n = addTo(dailyStorageKey, { oneDay: true, day: dateKey(appNow()) }, text, action.position);
