@@ -45,15 +45,28 @@ function clearPushSchedule() {
     } catch { return Promise.resolve(); }
 }
 function logout() {
-    Promise.race([clearPushSchedule(), new Promise(r => setTimeout(r, 1500))]).then(finishLogout);
+    Promise.race([clearPushSchedule(), new Promise(r => setTimeout(r, 1500))]).then(async () => {
+        // Save everything to the server, then remove it from this phone so the next person here sees nothing.
+        let saved = true;
+        try { if (window.TDCloud) saved = await TDCloud.signOutAndClear(email); } catch { saved = false; }
+        if (!saved) {
+            closeModal();
+            $("accountToast").textContent = "Could not save your data. Check your internet and try again.";
+            $("accountToast").hidden = false;
+            setTimeout(() => { $("accountToast").hidden = true; }, 4000);
+            return;
+        }
+        finishLogout();
+    });
 }
 function finishLogout() {
     localStorage.removeItem("todoDaily_session");
     sessionStorage.removeItem("todoDaily_session");
     window.location.replace("index.html");
 }
-function deleteAccount() {
+async function deleteAccount() {
     clearPushSchedule();
+    try { if (window.TDCloud) await TDCloud.deleteCloudData(); } catch {}
     const theme = localStorage.getItem(`todoDaily_theme_${email}`) || "black-red";
     // Remove every user-scoped key, including tasks, photo, daily/weekly history and chart choices.
     for (const key of Object.keys(localStorage)) {
