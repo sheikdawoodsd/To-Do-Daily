@@ -1537,3 +1537,7 @@ body, .auth-page, .verify-page, .profile-page, .setup-page, .dashboard-page, .ac
 .chat-replybar b { display: block; font-size: 11px; opacity: .85; }
 .chat-replybar span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-replybar button { border: 0; background: transparent; color: inherit; font-size: 20px; line-height: 1; padding: 4px 8px; cursor: pointer; }
+
+.account-pass-form{display:grid;gap:8px;margin:14px 0 0;text-align:left}
+.account-pass-form label{font-size:.85rem;opacity:.8}
+.account-input{width:100%;padding:12px 14px;border-radius:12px;border:1px solid var(--border,#333);background:transparent;color:inherit;font:inherit}
