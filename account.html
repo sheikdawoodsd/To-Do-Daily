@@ -31,8 +31,17 @@
         <p class="account-email" id="accountEmail"></p>
         <div class="account-options">
             <button class="btn btn-primary" id="accountLogoutBtn" type="button">Log out</button>
+            <button class="btn btn-outline" id="accountPasswordBtn" type="button">Change password</button>
             <button class="danger-button" id="accountDeleteBtn" type="button">Delete account</button>
         </div>
+        <form class="account-pass-form" id="accountPasswordForm" hidden>
+            <label for="newPassword">New password</label>
+            <input id="newPassword" class="account-input" type="password" minlength="6" maxlength="72" autocomplete="new-password" placeholder="At least 6 characters" required>
+            <label for="newPassword2">Confirm new password</label>
+            <input id="newPassword2" class="account-input" type="password" minlength="6" maxlength="72" autocomplete="new-password" placeholder="Enter it again" required>
+            <p class="field-error" id="accountPasswordError" aria-live="polite"></p>
+            <button class="btn btn-primary" type="submit">Save new password</button>
+        </form>
         <button class="account-back" id="backToWebsite" type="button">Back to website</button>
     </main>
 

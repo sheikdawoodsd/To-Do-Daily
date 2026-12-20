@@ -114,3 +114,17 @@ document.addEventListener("keydown", event => {
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
     }
 });
+
+$("accountPasswordBtn").addEventListener("click", () => { const f = $("accountPasswordForm"); f.hidden = !f.hidden; if (!f.hidden) $("newPassword").focus(); });
+$("accountPasswordForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    const a = $("newPassword").value, b = $("newPassword2").value, err = $("accountPasswordError");
+    err.textContent = "";
+    if (a.length < 6) { err.textContent = "Password must be at least 6 characters."; return; }
+    if (a !== b) { err.textContent = "Passwords do not match."; return; }
+    const res = window.TDCloud ? await TDCloud.changePassword(a) : { error: "Cloud service is not available right now." };
+    if (res.error) { err.textContent = res.error; return; }
+    $("newPassword").value = ""; $("newPassword2").value = ""; $("accountPasswordForm").hidden = true;
+    $("accountToast").textContent = "Password changed"; $("accountToast").hidden = false;
+    setTimeout(() => { $("accountToast").hidden = true; }, 3000);
+});

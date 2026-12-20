@@ -1264,16 +1264,19 @@ function initializeDashboard(initialAccount) {
         else finishReschedule(task, { kind: "days", days: [dayId], recurrence: "once", week: week === "tomorrow" ? "tomorrow" : null });
     }
     function askWhereToAdd(taskText, lead, position) {
-        const list = readChat();
-        list.push({ id: makeId(), role: "bot", text: lead || `Where should I add “${taskText}”?`, ts: Date.now(), choices: LIST_CHOICES, task: taskText, position: position ?? null, userMsgId: currentUserMsgId, replace: editReplace });
+        const list = readChat(), msgId = makeId();
+        list.push({ id: msgId, role: "bot", text: lead || `Where should I add “${taskText}”? You can tap a button or just type the day or list.`, ts: Date.now(), choices: LIST_CHOICES, task: taskText, position: position ?? null, userMsgId: currentUserMsgId, replace: editReplace });
         editReplace = null;
         writeJson(chatKey, list.slice(-200));
+        setDst({ intent: "add_task", awaiting: "where", msgId, tries: 0 });
         refreshChat();
     }
-    function chooseList(message, choice) {
-        updateChatMessage(message.id, { chosen: choice.list });
+    function chooseList(message, choice) { completeAdd(message, choice.list, { list: choice.list }); }
+    function completeAdd(message, chosenLabel, where) {
+        setDst(null);
+        updateChatMessage(message.id, { chosen: chosenLabel });
         createdRefs = [];
-        const notes = applyChatActions([{ type: "add_task", text: message.task, list: choice.list, position: message.position }]);
+        const notes = applyChatActions([{ type: "add_task", text: message.task, position: message.position, ...where }]);
         if (createdRefs.length && message.userMsgId) {
             const owner = readChat().find(m => m.id === message.userMsgId);
             updateChatMessage(message.userMsgId, { created: [...((owner && owner.created) || []), ...createdRefs] });
@@ -1569,11 +1572,14 @@ function initializeDashboard(initialAccount) {
             ? [{ label: "Yes, remove it", list: "yes" }, { label: "No, keep it", list: "no" }]
             : [...matches.slice(0, 4).map((m, i) => ({ label: `${m.text.slice(0, 28)} (${m.label})`, list: "pick" + i })), { label: "Cancel", list: "no" }];
         const lead = matches.length === 1 ? `Remove “${matches[0].text}” from ${matches[0].label}? This can't be undone.` : `I found ${matches.length} tasks like that. Which one should I remove?`;
-        list.push({ id: makeId(), role: "bot", text: lead, ts: Date.now(), choices, removeMatches: matches.slice(0, 4) });
+        const msgId = makeId();
+        list.push({ id: msgId, role: "bot", text: lead, ts: Date.now(), choices, removeMatches: matches.slice(0, 4) });
         writeJson(chatKey, list.slice(-200));
+        setDst({ intent: "choose", kind: "remove", msgId, tries: 0 });
         refreshChat();
     }
     function chooseRemove(message, choice) {
+        setDst(null);
         updateChatMessage(message.id, { chosen: choice.list });
         if (choice.list === "no") { addChatMessage("bot", "Okay, I kept it. 😊"); return; }
         const match = message.removeMatches[choice.list === "yes" ? 0 : Number(choice.list.slice(4))];
@@ -1703,6 +1709,11 @@ function initializeDashboard(initialAccount) {
         if (R(`^(?:mark\\s+${REF}\\s+(?:as\\s+)?(?:done|completed?|finished)|(?:complete|finish|tick|check)\\s+${REF}|${REF}\\s+is\\s+(?:done|completed|finished))$`).test(t)) return { op: "complete" };
         if (R(`^(?:show|open|find|where is|what is|tell me about)\\s+(?:me\\s+)?${REF}$`).test(t)) return { op: "show" };
         if (R(`^make\\s+${REF}\\s+(?:a\\s+)?(?:daily|every\\s?day|everyday)(?:\\s+task)?$`).test(t)) return { op: "daily" };
+        m = t.match(R(`^make\\s+${REF}\\s+(?:for\\s+|on\\s+)?(.+)$`));
+        if (m && m[1].length <= 40) { const parsed = parseSchedule("task on " + m[1]); if (parsed && parsed.text === "task") return { op: "move", sched: parsed.sched }; }
+        // "and Saturday too", "also on Sunday", "same for Monday": copy the last task to more days
+        m = text.trim().replace(/[.!]+$/, "").match(/^(?:and|also|same(?:\s+task)?)\s+(?:(?:for|on)\s+)?(.+?)(?:\s+(?:too|as well|also))?$/i) || text.trim().replace(/[.!]+$/, "").match(/^(.+?)\s+(?:too|as well)$/i);
+        if (m && m[1].length <= 40) { const parsed = parseSchedule("task on " + m[1]); if (parsed && parsed.text === "task") return { op: "copy", sched: parsed.sched }; }
         m = t.match(R(`^(?:rename|call)\\s+${REF}\\s+(?:to|as)\\s+(.+)$`)) || t.match(R(`^(?:change|set|update)\\s+(?:its|the)\\s+(?:name|title|text)\\s+to\\s+(.+)$`)) || t.match(R(`^change\\s+${REF}\\s+name\\s+to\\s+(.+)$`));
         if (m) return { op: "rename", text: m[1].trim().slice(0, 200) };
         if (R(`^(?:change|set|update|edit)\\s+(?:its|the|that|this)\\s+time\\b`).test(t)) return { op: "time" };
@@ -1769,6 +1780,10 @@ function initializeDashboard(initialAccount) {
             if (lastMade.length) { removeMatch(match); say(`Done! 🎉 ${name} is now a daily task (every day) and I removed the old copy from ${where}.`); }
             else say(notes.join("\n") || "I couldn't change that."); return;
         }
+        if (fu.op === "copy") {
+            const notes = applyChatActions([{ type: "add_task", text: match.text, ...scheduleToAction(fu.sched) }]);
+            say(notes.length ? `Done! 🎉 I added ${name} there as well.\n${notes.map(n => "✓ " + n).join("\n")}` : "I couldn't add that."); return;
+        }
         if (fu.op === "move") {
             if (!fu.sched) { say(`Which day should I move ${name} to? For example: “move it to Sunday” or “move it to tomorrow”.`); return; }
             const notes = applyChatActions([{ type: "add_task", text: match.text, ...scheduleToAction(fu.sched) }]);
@@ -1785,14 +1800,16 @@ function initializeDashboard(initialAccount) {
             return;
         }
         if (alive.length === 1) { doFollowUp(fu, alive[0]); return; }
-        const list = readChat();
+        const list = readChat(), msgId = makeId();
         const picks = alive.slice(0, 4);
-        list.push({ id: makeId(), role: "bot", text: "You added more than one task a moment ago. Which one do you mean?", ts: Date.now(),
+        list.push({ id: msgId, role: "bot", text: "You added more than one task a moment ago. Which one do you mean? (tap one, or say “first”, “second”…)", ts: Date.now(),
             choices: [...picks.map((m, i) => ({ label: `${m.text.slice(0, 28)} (${m.label.slice(0, 24)})`, list: "fu" + i })), { label: "Cancel", list: "no" }], followUp: { fu, matches: picks } });
         writeJson(chatKey, list.slice(-200));
+        setDst({ intent: "choose", kind: "followUp", msgId, tries: 0 });
         refreshChat();
     }
     function chooseFollowUp(message, choice) {
+        setDst(null);
         updateChatMessage(message.id, { chosen: choice.list });
         if (choice.list === "no") { addChatMessage("bot", "Okay, I left everything as it is. 😊"); return; }
         const match = message.followUp.matches[Number(choice.list.slice(2))];
@@ -1861,6 +1878,73 @@ function initializeDashboard(initialAccount) {
         for (let i = 0; i < 2; i++) t = t.replace(new RegExp("^(?:(?:hey|hi|hello|ok|okay|so|then|well|now|and|also)[\\s,]+)?(?:(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?|please\\s+|pls\\s+|i\\s+(?:want|need|would like|wanna|'d like)\\s+(?:you\\s+)?to\\s+|i'?d\\s+like\\s+(?:you\\s+)?to\\s+|let'?s\\s+|lets\\s+|you\\s+(?:can|should|must|have to)\\s+|just\\s+)(?=" + VERB + "\\b)", "i"), "");
         return t.replace(/\s{2,}/g, " ").trim();
     }
+    // ---- Dialog state tracking ----
+    // The chat remembers what it is waiting for (a missing task name, a day or list, a yes/no, a choice between tasks)
+    // so a typed or spoken answer is understood in that context. The state is saved with the chat and expires after 30 minutes.
+    const DST_TTL = 30 * 60 * 1000;
+    function getDst() { const d = readChatState().dst; return d && typeof d === "object" && Date.now() - (d.ts || 0) < DST_TTL ? d : null; }
+    function setDst(d) { const st = readChatState(); if (d) st.dst = { ...d, ts: Date.now() }; else if (st.dst) delete st.dst; else return; writeJson(chatStateKey, st); }
+    const ORDINALS = { first: 0, "1st": 0, one: 0, "1": 0, second: 1, "2nd": 1, two: 1, "2": 1, third: 2, "3rd": 2, three: 2, "3": 2, fourth: 3, "4th": 3, four: 3, "4": 3 };
+    function whereFromAnswer(t) {
+        const clean = t.replace(/[.!?]+$/, "").replace(/^(?:in|on|to|into|for|under|at|put it in|add it to|the)\s+/i, "").trim();
+        const w = clean.match(new RegExp("^(?:the\\s+)?(" + LIST_WORDS + ")$", "i"));
+        if (w) return { label: w[1], where: { list: listFromWord(w[1]) || "today" } };
+        if (/^(?:today|tonight)$/i.test(clean)) return { label: "today", where: { list: "today" } };
+        const sched = clean.length <= 60 ? parseSchedule("task on " + clean) : null;
+        return sched && sched.text === "task" ? { label: clean, where: scheduleToAction(sched.sched) } : null;
+    }
+    function handleDialogText(text) {
+        const d = getDst(); if (!d) return false;
+        const t = text.trim();
+        const say = m => addChatMessage("bot", m);
+        if (/^(?:cancel|never mind|nevermind|forget it|stop|no need|leave it|skip)\b/i.test(t)) { setDst(null); pendingAdd = null; say("No problem, cancelled. 😊"); return true; }
+        const isQuestion = /\?\s*$/.test(t);
+        const newCommand = isQuestion || !!(parseFollowUp(t) || parseMoveCommand(t) || parseRemoveCommand(t)) || /^(?:add|create|put|remove|delete|move|mark|complete|show|rename|change|schedule|reschedule|set|make|what|how|why|when|who)\b/i.test(t);
+        if (d.intent === "add_task" && d.awaiting === "text") {
+            if (newCommand) { setDst(null); return false; }
+            const parsed = parseAddCommand("add task " + t) || { text: t.slice(0, 200) };
+            const task = tidyTaskText(parsed.text);
+            if (!task) { say("What task should I add?"); return true; }
+            if (parsed.list || parsed.sched || d.slots && d.slots.list) {
+                setDst(null); pendingAdd = null;
+                const notes = applyChatActions([{ type: "add_task", text: task, list: parsed.sched ? undefined : (parsed.list || d.slots.list), position: parsed.position, ...scheduleToAction(parsed.sched) }]);
+                say(notes.length ? `Done! 🎉\n${notes.map(n => "✓ " + n).join("\n")}` : "I couldn't add that. Please try again.");
+            } else { pendingAdd = null; askWhereToAdd(task, undefined, parsed.position); }
+            return true;
+        }
+        const msg = d.msgId ? readChat().find(m => m.id === d.msgId) : null;
+        if (!msg || msg.chosen) { setDst(null); return false; }
+        if (d.intent === "add_task" && d.awaiting === "where") {
+            const ans = whereFromAnswer(t);
+            if (ans) { completeAdd(msg, ans.label, ans.where); return true; }
+            if (newCommand) { setDst(null); return false; }
+            if ((d.tries || 0) >= 1) { setDst(null); updateChatMessage(msg.id, { chosen: "no" }); say("Okay, I didn't add it. Say “add …” again whenever you like. 😊"); return true; }
+            setDst({ ...d, tries: (d.tries || 0) + 1 });
+            say("Sorry, I didn't get where. Tell me a day (like “Friday” or “tomorrow”) or a list (“daily progress”, “weekdays”, “weekend”, “today”).");
+            return true;
+        }
+        if (d.intent === "choose") {
+            const yes = /^(?:yes|yeah|yep|yup|ya|yea|ok|okay|sure|confirm|do it|go ahead|please do|correct|right|remove it|delete it)\b/i.test(t);
+            const no = /^(?:no|nope|nah|nay|don'?t|do not|keep it|leave it|not now)\b/i.test(t);
+            const ord = t.toLowerCase().replace(/[.!]+$/, "").replace(/^(?:the\s+)?/, "").replace(/\s+(?:one|task)$/, "");
+            const idx = Object.prototype.hasOwnProperty.call(ORDINALS, ord) ? ORDINALS[ord] : -1;
+            const many = (msg.removeMatches && msg.removeMatches.length > 1) || (msg.followUp && msg.followUp.matches.length > 1);
+            const run = key => msg.followUp ? chooseFollowUp(msg, { list: key }) : chooseRemove(msg, { list: key });
+            if (no) { run("no"); return true; }
+            if (yes && !many) { run(msg.followUp ? "fu0" : "yes"); return true; }
+            if (idx >= 0 && many) {
+                const n = (msg.removeMatches || msg.followUp.matches).length;
+                if (idx < n) { run(msg.followUp ? "fu" + idx : "pick" + idx); return true; }
+            }
+            if (newCommand) { setDst(null); return false; }
+            if ((d.tries || 0) >= 1) { setDst(null); updateChatMessage(msg.id, { chosen: "no" }); say("Okay, I left everything as it is. 😊"); return true; }
+            setDst({ ...d, tries: (d.tries || 0) + 1 });
+            say(many ? "Please tap one of the options, or say “first” or “second”." : "Please say yes or no. 🙂");
+            return true;
+        }
+        setDst(null);
+        return false;
+    }
     async function processUserText(text) {
         text = normalizeSpeech(text) || text;
         let active = activeMissed();
@@ -1870,6 +1954,8 @@ function initializeDashboard(initialAccount) {
             active = target || null;   // a reply to some other message is not the answer to the check-in
         }
         if (await handleRescheduleText(text)) return;
+        if (handleDialogText(text)) return;
+        setDst(null);
         if (/^(?:cancel|never mind|nevermind|forget it|stop)\b/i.test(text.trim()) && pendingAdd) { pendingAdd = null; addChatMessage("bot", "No problem, cancelled. 😊"); return; }
         const follow = parseFollowUp(text);
         if (follow && !(active && follow.op === "remove" && /^cancel/i.test(text.trim()))) { pendingAdd = null; runFollowUp(follow, active); return; }
@@ -1886,6 +1972,7 @@ function initializeDashboard(initialAccount) {
         const bare = text.trim().match(new RegExp("^(?:please\\s+)?(?:add|create)\\s+(?:a\\s+|new\\s+|the\\s+|one\\s+|this\\s+)*tasks?(?:\\s+(?:to|in|into|under|on)\\s+(?:the\\s+)?(" + LIST_WORDS + "))?\\s*[.!?]*$", "i"));
         if (bare) {
             pendingAdd = { list: listFromWord(bare[1]) };
+            setDst({ intent: "add_task", awaiting: "text", slots: { list: pendingAdd.list } });
             addChatMessage("bot", pendingAdd.list ? `Sure! 😊 What task should I add to ${LIST_LABELS[pendingAdd.list] || "Today's plan"}?` : "Sure! 😊 What task should I add?");
             return;
         }

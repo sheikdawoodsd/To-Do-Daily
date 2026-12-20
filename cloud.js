@@ -110,7 +110,7 @@
 
     function mapError(err) {
         const m = (err && err.message || "").toLowerCase();
-        if (m.includes("invalid login")) return "Incorrect email or password.";
+        if (m.includes("invalid login")) return "Incorrect password for this email. Use the password you chose when you first created the account.";
         if (m.includes("already registered") || m.includes("already been registered")) return "This email is already registered. Please login.";
         if (m.includes("email not confirmed")) return "Email confirmation is switched on in the server. Ask the app owner to turn it off.";
         if (m.includes("rate limit") || m.includes("too many")) return "Too many attempts. Please wait a minute and try again.";
@@ -158,6 +158,12 @@
                 if (row) { applyBlob(email, row.data); rawSet.call(ls, atKey(email), String(Date.parse(row.updated_at) || Date.now())); rawRemove.call(ls, dirtyKey(email)); return { ok: true, found: true }; }
             } catch { return { error: "Could not load your data. Please check your internet and try again." }; }
             return { ok: true, found: false };
+        },
+        async changePassword(password) {
+            if (!client || !(await currentSession())) return { error: "Please log in again, then try once more." };
+            if (typeof password !== "string" || password.length < 6 || password.length > 72) return { error: "Password must be 6 to 72 characters." };
+            const { error } = await client.auth.updateUser({ password });
+            return error ? { error: mapError(error) } : { ok: true };
         },
         push, checkNow,
         async signOutAndClear(email) {
